@@ -22,6 +22,15 @@ const ArtifactPrefix = "result-"
 // acceptance v1 run says nothing about acks, crashes or ordering.
 const IntegrityGateBlocker = "integrity gate (catalog/integrity-gaps.yaml) is not implemented; a pass is evidence of a run, not of safety"
 
+// CrossEntryForgeryBlocker is attached to every row until a consumer can bind
+// a run to the one entry it was produced for. Each entry runs in its own workflow
+// run, so a runtime token reaches only that run's artifacts; but nothing yet
+// checks, on the consuming side, that the run a result came from is the run
+// dedicated to that connector (design PR 3: the conduit pull job binds the run id
+// to its entry). Until it does, a result from a shared run could forge a
+// neighbour's row, so no row is listable.
+const CrossEntryForgeryBlocker = "run-to-entry binding is not verified by a consumer yet; results are not proven to come from the run dedicated to this connector"
+
 // MatrixEntry is one connector's row in the aggregate.
 type MatrixEntry struct {
 	Repo     string   `json:"repo"`
@@ -43,7 +52,16 @@ type Matrix struct {
 	ManifestSHA256 string          `json:"manifest_sha256"`
 	RunURL         string          `json:"run_url"`
 	Counts         map[Outcome]int `json:"counts"`
-	Entries        []MatrixEntry   `json:"entries"`
+	// Entry is the one manifest repo this run was dedicated to; empty for a
+	// multi-entry aggregate (tests only).
+	Entry string `json:"entry,omitempty"`
+	// Publishable is false in every version of this output that exists today.
+	// Nothing may build a listing from it; PublishBlockers says why. A consumer
+	// must refuse a matrix whose Publishable is not true, so a listing cannot be
+	// produced by accident from this workflow.
+	Publishable     bool          `json:"publishable"`
+	PublishBlockers []string      `json:"publish_blockers"`
+	Entries         []MatrixEntry `json:"entries"`
 }
 
 // Aggregate joins the manifest with the results found under resultsDir
@@ -57,9 +75,26 @@ type Matrix struct {
 // Results are untrusted input: each is decoded strictly and validated, and its
 // repo, commit and suite must equal the manifest entry's.
 func Aggregate(m Manifest, manifestBytes []byte, resultsDir, runURL string, now time.Time) (Matrix, []string, error) {
+	return AggregateRun(m, manifestBytes, resultsDir, runURL, "", now)
+}
+
+// AggregateRun is Aggregate for a workflow run dedicated to one entry. When
+// entryRepo is set, only that entry is reported, and a result is accepted only if
+// its repo is that entry, it sits in that entry's artifact directory, and its
+// run_url is this run's. This is a second line of defence: the first is that the
+// run's token cannot reach another run's artifacts at all.
+func AggregateRun(m Manifest, manifestBytes []byte, resultsDir, runURL, entryRepo string, now time.Time) (Matrix, []string, error) {
+	if entryRepo != "" {
+		e, ok := m.Find(entryRepo)
+		if !ok {
+			return Matrix{}, nil, fmt.Errorf("%q is not in the manifest", entryRepo)
+		}
+		m = Manifest{e}
+	}
 	sum := sha256.Sum256(manifestBytes)
 	mx := Matrix{SchemaVersion: MatrixSchemaVersion, GeneratedAt: now.UTC().Format(time.RFC3339),
-		ManifestSHA256: hex.EncodeToString(sum[:]), RunURL: runURL, Counts: map[Outcome]int{}, Entries: []MatrixEntry{}}
+		ManifestSHA256: hex.EncodeToString(sum[:]), RunURL: runURL, Counts: map[Outcome]int{}, Entries: []MatrixEntry{},
+		Entry: entryRepo, Publishable: false, PublishBlockers: []string{IntegrityGateBlocker, CrossEntryForgeryBlocker}}
 	var notes []string
 
 	found := map[string]Result{}
@@ -97,11 +132,23 @@ func Aggregate(m Manifest, manifestBytes []byte, resultsDir, runURL string, now 
 			notes = append(notes, fmt.Sprintf("%s: rejected: result claims a different repo than its job", p))
 			continue
 		}
+		if entryRepo != "" {
+			if res.Repo != entryRepo {
+				bad[filepath.Base(filepath.Dir(p))] = "result claims a connector other than this run's entry"
+				notes = append(notes, fmt.Sprintf("%s: rejected: result is for a connector other than this run's entry", p))
+				continue
+			}
+			if res.RunURL != runURL {
+				bad[filepath.Base(filepath.Dir(p))] = "result carries a run_url other than this run's"
+				notes = append(notes, fmt.Sprintf("%s: rejected: result is from a different run", p))
+				continue
+			}
+		}
 		found[res.Repo] = res
 	}
 
 	for _, e := range m {
-		row := MatrixEntry{Repo: e.Repo, Commit: e.Commit, Suite: e.Suite, Blockers: []string{IntegrityGateBlocker}}
+		row := MatrixEntry{Repo: e.Repo, Commit: e.Commit, Suite: e.Suite, Blockers: []string{IntegrityGateBlocker, CrossEntryForgeryBlocker}}
 		if ok, oc, why := e.Runnable(); !ok {
 			row.Outcome, row.Reason = oc, why
 		} else if res, ok := found[e.Repo]; ok {
@@ -134,7 +181,11 @@ func (mx Matrix) Summary() string {
 	var b strings.Builder
 	b.WriteString("## Labs acceptance matrix\n\n")
 	fmt.Fprintf(&b, "Manifest `%s`. Run: %s\n\n", mx.ManifestSHA256[:12], Sanitize(mx.RunURL))
-	b.WriteString("**Nothing here is listable.** " + IntegrityGateBlocker + ".\n\n")
+	b.WriteString("**Nothing here is listable.** Blockers:\n\n")
+	for _, bl := range mx.PublishBlockers {
+		b.WriteString("- " + Sanitize(bl) + "\n")
+	}
+	b.WriteString("\n")
 	b.WriteString("| Outcome | Count |\n| --- | --- |\n")
 	for _, o := range AllOutcomes {
 		if n := mx.Counts[o]; n > 0 {

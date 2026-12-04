@@ -25,7 +25,8 @@ Everything else is a non-pass: `fail`, `timeout`, `build-failed` (clone not at t
 failure), `needs-secrets`, `pending`, `infra-failed` (Docker unavailable, or a job produced no result). **Pending is
 pending, not passing**: suite `v2` and `service-container` entries are recorded `pending` until the runner supports
 them. **Only `pass` can ever be listed, and nothing is listable yet**: the integrity gate (an open data-integrity gap
-overrides a pass) is not built, so every aggregate row carries `listable: false` and says why.
+overrides a pass) is not built and the run-to-entry binding is not verified by a consumer, so every aggregate row
+carries `listable: false` and says why.
 
 A v1 pass says the connector can be written to and read from through the SDK interfaces one call at a time. It says
 nothing about acks, crashes or ordering.
@@ -38,10 +39,13 @@ and requires exit status 0, so a naive spoof that exits non-zero is a `fail` (te
 determined hostile repository can still print a clean stream and exit 0; the result is display metadata, not a trust
 input.
 
-- The runner environment for the test binary is an allowlist (`PATH`, a fresh `HOME`, `TMPDIR`); no token reaches it.
+- The runner environment for the test binary is an allowlist (`PATH`, a fresh `HOME`, `TMPDIR`); no token is inherited
+  by it. That is not isolation from the runner's other processes; see below.
 - Dependencies are never bumped (`-mod=readonly`); the SHA the checkout lands on must equal the pin.
 - Results are untrusted: `aggregate` decodes each strictly, validates every field and cap, requires `run_url` to be a
-  run of this repository, and accepts a result only from the artifact of its own job (`result-<name>`).
+  run of this repository, and (in a per-entry run, `--entry`) accepts a result only for that run's own entry, from that
+  entry's artifact directory and that run's `run_url`. This is a second line of defence, not the isolation: see
+  "What is isolated, and what is not" below.
 - Nothing in this repository pushes, comments or writes. Publishing is a pull by another repository.
 
 ## Evidence format
@@ -81,13 +85,40 @@ A local result has an empty `run_url` and is rejected by `aggregate`: only CI ru
 
 ## Workflows
 
-- `ci.yml`: unit tests, fixture connectors, manifest lint, workflow lint. Runs on every PR.
-- `matrix.yml`: `plan` (lint, build the job list), one `run` job per runnable entry on an ephemeral GitHub-hosted
-  runner, then `aggregate`. Triggers: nightly, `workflow_dispatch`, and same-repository PRs that touch the manifest or
-  the runner (a fork's PR never reaches `run`). The test binary is started under `env -i`, so it does not inherit the
-  job's `ACTIONS_*` variables. Residual risk, accepted because a result is display metadata and this repository holds
-  nothing: hostile code could still read another process's environment on the runner and write an artifact or cache
-  entry in this repository's own scope.
+- `ci.yml`: unit tests, fixture connectors, manifest lint, workflow lint, and `sweep-canary` (proves the sweep below
+  on a real runner). Runs on every PR.
+- `entry-<name>.yml`, one per runnable manifest entry, **generated** by `go run ./cmd/labsaccept workflows` (a test
+  fails if a file drifts or an entry has none). Each is its own workflow, hence its own workflow run: `run` (clone,
+  build, run the suite twice, sweep, upload `result-<name>`) then `aggregate`. Triggers: nightly, `workflow_dispatch`
+  (no inputs) and same-repository PRs touching the manifest or runner; a fork's PR never reaches `run`.
+
+### What is isolated, and what is not
+
+The connector's test code is untrusted. These are the facts the design rests on, stated exactly:
+
+- **Separate runs.** A run's `ACTIONS_RUNTIME_TOKEN` can write every artifact of that run and of no other run. Each
+  connector therefore has a run of its own, with its entry as a literal in the file (no matrix, no dispatch input), so
+  connector A cannot create, replace or delete connector B's result artifact. What remains is a connector forging its
+  own row, which the design accepts (1b.4): `pass` is self-reported by code we do not control.
+- **`env -i` only stops inheritance.** It keeps the test binary from receiving `ACTIONS_*` in its environment. It does
+  not stop a process the test leaves behind (a `setsid` child, a `docker run -d` container, anything started through
+  the `runner` user's passwordless `sudo` or `docker` group) from reading a later step's token out of
+  `/proc/<pid>/environ`.
+- **Sweep before any token.** `labsaccept sandbox snapshot` records processes and containers before the test;
+  `sandbox sweep` runs after it, before `upload-artifact`, kills every process and removes every container not in
+  the snapshot, and fails the job if any remain. `upload-artifact` runs only if the sweep succeeded. `ci.yml`
+  proves this on a real runner with a `setsid` child, a root process and a detached container.
+- **Second line of defence.** `aggregate --entry` refuses a result whose repo is not the run's entry, that is not in
+  that entry's artifact directory, or whose `run_url` is not this run's.
+- **Not isolated.** The sweep and the per-run token scope are the controls; the runner VM is shared by the steps of
+  one run, so a hostile connector can still forge its own row, read anything on its own runner and make outbound
+  network calls. There are no secrets here to read. A process that outlives the sweep by exploiting the sweep itself
+  is not considered.
+- **Not yet built.** Nothing verifies, on the consuming side, that a result came from the run dedicated to that
+  entry (design PR 3: the `conduit` pull job binds each run id to its entry). Until it does, every row carries the
+  blocker `run-to-entry binding is not verified by a consumer yet...` and `matrix.json` has `"publishable": false`.
+  Any consumer must refuse a matrix that is not publishable; a test fails if any code sets `Listable` or
+  `Publishable` to true.
 
 ## Not done yet
 
