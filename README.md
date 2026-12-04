@@ -79,8 +79,18 @@ go test ./...        # fixture connectors in internal/labsaccept/testdata
 
 A local result has an empty `run_url` and is rejected by `aggregate`: only CI runs are evidence.
 
+## Workflows
+
+- `ci.yml`: unit tests, fixture connectors, manifest lint, workflow lint. Runs on every PR.
+- `matrix.yml`: `plan` (lint, build the job list), one `run` job per runnable entry on an ephemeral GitHub-hosted
+  runner, then `aggregate`. Triggers: nightly, `workflow_dispatch`, and same-repository PRs that touch the manifest or
+  the runner (a fork's PR never reaches `run`). The test binary is started under `env -i`, so it does not inherit the
+  job's `ACTIONS_*` variables. Residual risk, accepted because a result is display metadata and this repository holds
+  nothing: hostile code could still read another process's environment on the runner and write an artifact or cache
+  entry in this repository's own scope.
+
 ## Not done yet
 
-The 61-repository manifest, the integrity gate and `integrity-gaps.yaml`, suite v2 report verification,
+The 61-repository manifest (the pilot manifest has two entries), the integrity gate and `integrity-gaps.yaml`, suite v2 report verification,
 the pull-and-publish job in `ConduitIO/conduit`, registry `conformance` blocks, de-listing automation. See the design's
 effort table (PRs 2 to 5).
