@@ -1,0 +1,217 @@
+// Package labsaccept is the acceptance-matrix runner for conduitio-labs
+// connectors: manifest, runner, event-stream classifier, result schema and
+// aggregation. See README.md for the trust model.
+package labsaccept
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Suite levels and entry enums. Anything outside these sets is a lint error.
+const (
+	SuiteV1 = "v1"
+	SuiteV2 = "v2"
+
+	SystemReal = "real"
+	SystemFake = "fake"
+
+	ServicesCompose          = "compose"
+	ServicesServiceContainer = "service-container"
+	ServicesNone             = "none"
+	ServicesSecrets          = "secrets"
+
+	DefaultTimeout = 15 * time.Minute
+	MaxTimeout     = 60 * time.Minute
+)
+
+var (
+	repoRe   = regexp.MustCompile(`^conduitio-labs/conduit-connector-[a-z0-9][a-z0-9-]*$`)
+	commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+// Entry is one labs repository in the matrix. A repository enters the matrix,
+// or changes its commit, only through a PR that edits the manifest; entries are
+// never derived from a repository's own CI configuration.
+type Entry struct {
+	// Repo is "conduitio-labs/conduit-connector-<name>".
+	Repo string `yaml:"repo"`
+	// Commit is the 40-hex commit the runner checks out. It is never a branch or tag.
+	Commit string `yaml:"commit"`
+	// Suite is the SDK acceptance suite level: v1 or v2.
+	Suite string `yaml:"suite"`
+	// System declares whether the acceptance test runs against the real system.
+	// "fake" entries are recorded but never pass.
+	System string `yaml:"system"`
+	// Services says how the system under test is provided: compose, service-container, none or secrets.
+	Services string `yaml:"services"`
+	// ComposeFile is the compose file in the repository, required when Services is compose.
+	ComposeFile string `yaml:"compose_file,omitempty"`
+	// Package is the Go package directory holding the acceptance test. Default ".".
+	Package string `yaml:"package,omitempty"`
+	// Run is a regexp over top-level test names selecting the acceptance tests. Default "^TestAcceptance".
+	Run string `yaml:"run,omitempty"`
+	// Timeout bounds one run of the test binary (Go duration, at most 60m). Default 15m.
+	Timeout string `yaml:"timeout,omitempty"`
+}
+
+// Name is the repository name without the owner and the "conduit-connector-" prefix.
+func (e Entry) Name() string {
+	return strings.TrimPrefix(path.Base(e.Repo), "conduit-connector-")
+}
+
+// PackageDir returns the package directory with the default applied.
+func (e Entry) PackageDir() string {
+	if e.Package == "" {
+		return "."
+	}
+	return e.Package
+}
+
+// RunPattern returns the test selection pattern with the default applied.
+func (e Entry) RunPattern() string {
+	if e.Run == "" {
+		return "^TestAcceptance"
+	}
+	return e.Run
+}
+
+// TimeoutDuration returns the per-run timeout with the default applied. It
+// returns the default on a malformed value; Lint rejects those before a run.
+func (e Entry) TimeoutDuration() time.Duration {
+	if e.Timeout == "" {
+		return DefaultTimeout
+	}
+	d, err := time.ParseDuration(e.Timeout)
+	if err != nil || d <= 0 {
+		return DefaultTimeout
+	}
+	return d
+}
+
+// Runnable reports whether the runner can execute the entry itself, and if not,
+// the outcome and reason that is recorded instead. Nothing here is a pass.
+func (e Entry) Runnable() (bool, Outcome, string) {
+	switch {
+	case e.Services == ServicesSecrets:
+		return false, OutcomeNeedsSecrets, "needs credentials; the matrix holds none and never will"
+	case e.Suite == SuiteV2:
+		return false, OutcomePending, "suite v2 report verification is not implemented yet"
+	case e.Services == ServicesServiceContainer:
+		return false, OutcomePending, "service-container systems are not supported by the runner yet"
+	}
+	return true, "", ""
+}
+
+func safeRelPath(p string) bool {
+	if p == "" || path.IsAbs(p) || strings.Contains(p, "\\") {
+		return false
+	}
+	c := path.Clean(p)
+	return c != ".." && !strings.HasPrefix(c, "../")
+}
+
+// Lint returns every problem with the entry. An empty result means the entry is well formed.
+func (e Entry) Lint() []string {
+	var p []string
+	if !repoRe.MatchString(e.Repo) {
+		p = append(p, fmt.Sprintf("repo %q must match conduitio-labs/conduit-connector-<name>", e.Repo))
+	}
+	if !commitRe.MatchString(e.Commit) {
+		p = append(p, fmt.Sprintf("commit %q must be a 40-hex SHA (branches and tags are not pins)", e.Commit))
+	}
+	if e.Suite != SuiteV1 && e.Suite != SuiteV2 {
+		p = append(p, fmt.Sprintf("suite %q must be %s or %s", e.Suite, SuiteV1, SuiteV2))
+	}
+	if e.System != SystemReal && e.System != SystemFake {
+		p = append(p, fmt.Sprintf("system %q must be %s or %s", e.System, SystemReal, SystemFake))
+	}
+	switch e.Services {
+	case ServicesCompose:
+		if !safeRelPath(e.ComposeFile) {
+			p = append(p, "services: compose needs compose_file, a relative path inside the repository")
+		}
+	case ServicesServiceContainer, ServicesNone, ServicesSecrets:
+		if e.ComposeFile != "" {
+			p = append(p, "compose_file is only valid with services: compose")
+		}
+	default:
+		p = append(p, fmt.Sprintf("services %q must be compose, service-container, none or secrets", e.Services))
+	}
+	if e.Package != "" && !safeRelPath(e.Package) {
+		p = append(p, fmt.Sprintf("package %q must be a relative path inside the repository", e.Package))
+	}
+	if _, err := regexp.Compile(e.RunPattern()); err != nil {
+		p = append(p, fmt.Sprintf("run %q is not a valid regexp: %v", e.Run, err))
+	}
+	if e.Timeout != "" {
+		d, err := time.ParseDuration(e.Timeout)
+		if err != nil || d <= 0 || d > MaxTimeout {
+			p = append(p, fmt.Sprintf("timeout %q must be a Go duration in (0, %s]", e.Timeout, MaxTimeout))
+		}
+	}
+	return p
+}
+
+// Manifest is the ordered list of matrix entries.
+type Manifest []Entry
+
+// ParseManifest decodes and lints a manifest. Unknown fields are an error, so a
+// typo in a field name cannot silently weaken an entry. It returns all problems
+// found, joined, never just the first.
+func ParseManifest(r io.Reader) (Manifest, error) {
+	data, err := io.ReadAll(io.LimitReader(r, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	var m Manifest
+	if err := dec.Decode(&m); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("manifest: %w", err)
+	}
+	var probs []string
+	seen := map[string]bool{}
+	for i, e := range m {
+		if seen[e.Repo] {
+			probs = append(probs, fmt.Sprintf("entry %d: duplicate repo %s", i, e.Repo))
+		}
+		seen[e.Repo] = true
+		for _, s := range e.Lint() {
+			probs = append(probs, fmt.Sprintf("entry %d (%s): %s", i, e.Repo, s))
+		}
+	}
+	if len(probs) > 0 {
+		return nil, errors.New("manifest lint failed:\n  " + strings.Join(probs, "\n  "))
+	}
+	return m, nil
+}
+
+// LoadManifest reads and lints the manifest file at path.
+func LoadManifest(path string) (Manifest, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return ParseManifest(f)
+}
+
+// Find returns the entry for repo.
+func (m Manifest) Find(repo string) (Entry, bool) {
+	for _, e := range m {
+		if e.Repo == repo {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}

@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ConduitIO/labs-acceptance/schema/result.schema.json",
+  "title": "Labs acceptance result (schema_version 1)",
+  "description": "Per-connector evidence record. Produced by the runner on a job that executes third-party code, so consumers must validate it and treat every field as untrusted. internal/labsaccept (Result.Validate) is the enforcing implementation; a test keeps this file's enums and field list in step with it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "repo", "commit", "suite", "system", "outcome", "reason", "sdk_version", "commons_version", "go_directive", "go_toolchain", "acceptance_suite", "runs", "tests", "skips", "fake_indicators", "binary_sha256", "image_digests", "run_url", "ran_at", "runner_version"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "repo": {"type": "string", "pattern": "^conduitio-labs/conduit-connector-[a-z0-9][a-z0-9-]*$"},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The pinned commit that was checked out and verified."},
+    "suite": {"enum": ["v1", "v2"]},
+    "system": {"enum": ["real", "fake"], "description": "As declared in the manifest. A pass requires real."},
+    "outcome": {"enum": ["data-integrity-open", "pass", "fail", "skipped", "no-test", "fake", "flaky", "needs-secrets", "build-failed", "timeout", "pending", "infra-failed"], "description": "data-integrity-open is assigned by the integrity gate, never by a run."},
+    "reason": {"type": "string", "maxLength": 500},
+    "sdk_version": {"type": "string", "description": "conduit-connector-sdk version in the pinned go.mod, or none."},
+    "commons_version": {"type": "string"},
+    "go_directive": {"type": "string", "maxLength": 500},
+    "go_toolchain": {"type": "string", "maxLength": 500},
+    "acceptance_suite": {
+      "type": "object", "additionalProperties": false, "required": ["level", "revision"],
+      "properties": {"level": {"enum": ["v1", "v2"]}, "revision": {"type": "string", "maxLength": 500, "description": "v1: sdk@<version>, the suite ships in the SDK. v2: the report's suite revision."}}
+    },
+    "runs": {
+      "type": "array", "maxItems": 8,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["outcome", "exit_code", "duration_ms", "tests_total", "tests_pass", "tests_skip", "tests_fail"],
+        "properties": {"outcome": {"type": "string"}, "exit_code": {"type": "integer"}, "duration_ms": {"type": "integer"}, "tests_total": {"type": "integer"}, "tests_pass": {"type": "integer"}, "tests_skip": {"type": "integer"}, "tests_fail": {"type": "integer"}}
+      }
+    },
+    "tests": {
+      "type": "array", "maxItems": 2000, "description": "Final result per test of the last run.",
+      "items": {"type": "object", "additionalProperties": false, "required": ["name", "result"], "properties": {"name": {"type": "string", "maxLength": 500}, "result": {"enum": ["pass", "fail", "skip", "incomplete"]}}}
+    },
+    "skips": {"type": "array", "maxItems": 2000, "items": {"type": "string", "maxLength": 500}},
+    "fake_indicators": {"type": "array", "maxItems": 50, "items": {"type": "string", "maxLength": 500}},
+    "binary_sha256": {"type": "string", "pattern": "^([0-9a-f]{64})?$", "description": "sha256 of the test binary the runner compiled and executed. Required for a pass."},
+    "image_digests": {
+      "type": "array", "maxItems": 50,
+      "items": {"type": "object", "additionalProperties": false, "required": ["image", "id"], "properties": {"image": {"type": "string"}, "id": {"type": "string"}, "repo_digest": {"type": "string"}}}
+    },
+    "run_url": {"type": "string", "pattern": "^(https://github\\.com/ConduitIO/labs-acceptance/actions/runs/[0-9]{1,20})?$", "description": "A run of this repository. Empty only for a local run, which aggregation rejects."},
+    "ran_at": {"type": "string", "format": "date-time"},
+    "runner_version": {"type": "string", "maxLength": 500}
+  }
+}
