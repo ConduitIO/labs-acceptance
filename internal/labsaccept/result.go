@@ -75,6 +75,7 @@ type Result struct {
 	Runs            []RunRecord     `json:"runs"`
 	Tests           []TestResult    `json:"tests"`
 	Skips           []string        `json:"skips"`
+	Waived          []AppliedWaiver `json:"waived"`
 	FakeIndicators  []string        `json:"fake_indicators"`
 	BinarySHA256    string          `json:"binary_sha256"`
 	ImageDigests    []ImageDigest   `json:"image_digests"`
@@ -170,7 +171,7 @@ func (r Result) Validate(requireCIURL bool) error {
 	if r.BinarySHA256 != "" && !sha256Re.MatchString(r.BinarySHA256) {
 		add("binary_sha256 is not a sha256")
 	}
-	if r.Outcome == OutcomePass && r.BinarySHA256 == "" {
+	if (r.Outcome == OutcomePass || r.Outcome == OutcomePassWaived) && r.BinarySHA256 == "" {
 		add("a pass must carry the test binary hash")
 	}
 	if len(r.Tests) > MaxTests {
@@ -193,6 +194,50 @@ func (r Result) Validate(requireCIURL bool) error {
 		}
 		if len(r.Skips) > 0 || r.System != SystemReal || len(r.FakeIndicators) > 0 {
 			add("a pass cannot carry skips, a non-real system or fake indicators")
+		}
+	}
+	if r.Outcome == OutcomePassWaived {
+		if len(r.Runs) < 2 {
+			add("a pass-waived needs two agreeing runs, got %d", len(r.Runs))
+		}
+		for _, run := range r.Runs {
+			if run.Outcome != OutcomePassWaived {
+				add("a pass-waived cannot contain a run that is not pass-waived")
+				break
+			}
+		}
+		if r.System != SystemReal || len(r.FakeIndicators) > 0 {
+			add("a pass-waived cannot carry a non-real system or fake indicators")
+		}
+		if len(r.Waived) == 0 {
+			add("a pass-waived must list the waivers that cover its skips and failures")
+		}
+	} else if len(r.Waived) > 0 {
+		add("only a pass-waived may list waived tests")
+	}
+	if len(r.Waived) > MaxTests {
+		add("more than %d waived tests", MaxTests)
+	}
+	final := map[string]string{}
+	for _, t := range r.Tests {
+		final[t.Name] = t.Result
+	}
+	for _, w := range r.Waived {
+		if len(w.Test) > MaxString || len(w.Reason) > MaxString || !waiverIssueRe.MatchString(w.Issue) {
+			add("waived entry is malformed")
+			break
+		}
+		if _, err := time.Parse(waiverDateLayout, w.Expires); err != nil {
+			add("waived entry has a malformed expiry")
+			break
+		}
+		if res := final[w.Test]; (res != "skip" && res != "fail") || res != w.Result {
+			add("waived test %s does not appear in tests as a %s", Sanitize(w.Test), Sanitize(w.Result))
+			break
+		}
+		if deny, _ := Denylisted(w.Test); deny {
+			add("waived test %s is on the never-waivable list", Sanitize(w.Test))
+			break
 		}
 	}
 	if len(r.Runs) > 8 || len(r.Skips) > MaxTests || len(r.FakeIndicators) > 50 || len(r.ImageDigests) > 50 {

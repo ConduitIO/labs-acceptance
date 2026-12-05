@@ -7,7 +7,9 @@ machine-readable evidence record. Design: `docs/design-documents/20261203-labs-a
 
 This repository runs third-party code, so it is deliberately empty of anything worth stealing: no secrets, no deploy
 keys, no environments, no packages, no caches, `contents: read` only. `internal/labsaccept/workflowlint_test.go`
-fails CI if a workflow breaks any of that.
+fails CI if a workflow breaks any of that. `actions/cache` stays banned for one reason: a cache entry written by one run
+is restored by later runs, so it is the only channel by which code in one run could influence another. Artifacts are
+per run and nothing else persists between runs.
 
 ## What "pass" means
 
@@ -21,7 +23,8 @@ fails CI if a workflow breaks any of that.
 5. The manifest says `system: real` and the test package imports no known in-memory fake (`miniredis`, `sqlmock`).
    Otherwise `fake`.
 
-Everything else is a non-pass: `fail`, `timeout`, `build-failed` (clone not at the pinned SHA, compile error, compose
+A connector whose only non-pass results are skips or failures covered by active, reviewed **waivers** is
+`pass-waived (N)`, never `pass` (see "Waivers"). Everything else is a non-pass: `fail`, `timeout`, `build-failed` (clone not at the pinned SHA, compile error, compose
 failure), `needs-secrets`, `pending`, `infra-failed` (Docker unavailable, or a job produced no result). **Pending is
 pending, not passing**: suite `v2` and `service-container` entries are recorded `pending` until the runner supports
 them. **Only `pass` can ever be listed, and nothing is listable yet**: the integrity gate (an open data-integrity gap
@@ -85,8 +88,8 @@ A local result has an empty `run_url` and is rejected by `aggregate`: only CI ru
 
 ## Workflows
 
-- `ci.yml`: unit tests, fixture connectors, manifest lint, workflow lint, and `sweep-canary` (proves the sweep below
-  on a real runner). Runs on every PR.
+- `ci.yml`: unit tests, fixture connectors, manifest lint, waiver lint, workflow lint, and `sweep-canary` (exercises
+  the sweep hygiene step below on a real runner). Runs on every PR.
 - `entry-<name>.yml`, one per runnable manifest entry, **generated** by `go run ./cmd/labsaccept workflows` (a test
   fails if a file drifts or an entry has none). Each is its own workflow, hence its own workflow run: `run` (clone,
   build, run the suite twice, sweep, upload `result-<name>`) then `aggregate`. Triggers: nightly, `workflow_dispatch`
@@ -104,14 +107,16 @@ The connector's test code is untrusted. These are the facts the design rests on,
   not stop a process the test leaves behind (a `setsid` child, a `docker run -d` container, anything started through
   the `runner` user's passwordless `sudo` or `docker` group) from reading a later step's token out of
   `/proc/<pid>/environ`.
-- **Sweep before any token.** `labsaccept sandbox snapshot` records processes and containers before the test;
-  `sandbox sweep` runs after it, before `upload-artifact`, kills every process and removes every container not in
-  the snapshot, and fails the job if any remain. `upload-artifact` runs only if the sweep succeeded. `ci.yml`
-  proves this on a real runner with a `setsid` child, a root process and a detached container.
+- **Sweep before any token (hygiene, not a security control).** `labsaccept sandbox snapshot` records processes and
+  containers before the test; `sandbox sweep` runs after it, before `upload-artifact`, kills every process and
+  removes every container not in the snapshot, and fails the job if any remain. `upload-artifact` runs only if the
+  sweep succeeded. It narrows what a stray process can read. It does not contain a connector that is trying to get
+  around it, and nothing here claims it does. `ci.yml` exercises it on a real runner with a `setsid` child, a root
+  process and a detached container, which checks that the step works, not that a hostile connector is contained.
 - **Second line of defence.** `aggregate --entry` refuses a result whose repo is not the run's entry, that is not in
   that entry's artifact directory, or whose `run_url` is not this run's.
-- **Not isolated.** The sweep and the per-run token scope are the controls; the runner VM is shared by the steps of
-  one run, so a hostile connector can still forge its own row, read anything on its own runner and make outbound
+- **Not isolated.** What limits the damage is the per-run token scope and the absence of secrets; the sweep only
+  tidies up. The runner VM is shared by the steps of one run, so a hostile connector can still forge its own row, read anything on its own runner and make outbound
   network calls. There are no secrets here to read. A process that outlives the sweep by exploiting the sweep itself
   is not considered.
 - **Not yet built.** Nothing verifies, on the consuming side, that a result came from the run dedicated to that
@@ -119,6 +124,44 @@ The connector's test code is untrusted. These are the facts the design rests on,
   blocker `run-to-entry binding is not verified by a consumer yet...` and `matrix.json` has `"publishable": false`.
   Any consumer must refuse a matrix that is not publishable; a test fails if any code sets `Listable` or
   `Publishable` to true.
+
+## Waivers
+
+`waivers.yaml` lists reviewed excuses for individual skipped or failing acceptance tests. It exists so that a
+connector with a documented, tracked gap can show what it does pass without hiding the gap. It does not change
+publishability: `publishable` stays `false` and the blockers stay.
+
+```yaml
+- connector: conduitio-labs/conduit-connector-example   # a manifest repo
+  sha: 0123456789abcdef0123456789abcdef01234567         # 40-hex, must equal the manifest pin
+  test: TestAcceptance/TestSource_Configure_Success     # exact name as reported, subtests only
+  reason: Why the test is skipped or fails.
+  issue: https://github.com/conduitio-labs/conduit-connector-example/issues/1
+  expires: 2027-02-01                                    # at most 90 days after the entry's commit date
+```
+
+- **Schema.** Unknown fields are rejected. `labsaccept lint-waivers` checks every field, that the connector and SHA
+  match `manifest.yaml`, and the 90-day cap. The cap is measured from the commit date of the entry (`git blame`
+  over its lines), so editing an entry restarts the clock and goes through review again. CI needs full history for this.
+- **Fail closed.** A waiver applies only when connector, SHA and test all match exactly, it has not expired, and the
+  test is not on the denylist. An expired waiver, a SHA mismatch, or a waiver for a test that did not run leaves the
+  test counting as it did before. Waivers that do not apply are reported in the job summary and as annotations; they
+  do not fail CI.
+- **Result.** `pass-waived (N)` is a different outcome from `pass`. `result.json` and `matrix.json` list each waived
+  test with its reason and issue. `aggregate` re-derives the claim from the result's test list and the waivers on
+  the branch, so a result cannot assert its own waivers. A waiver explains exit status 1 only; a panic or timeout is
+  never waived.
+- **Review.** `CODEOWNERS` makes `waivers.yaml`, `manifest.yaml` and `.github/` need the owner's review.
+
+### Never waivable
+
+`internal/labsaccept/denylist.go` lists the SDK acceptance tests that guard data integrity: acknowledgement
+correctness, positions and restart/resume, ordering and unique positions, no loss, and teardown of an opened
+connector. The list is built from `conduit-connector-sdk` `v0.12.0` (`acceptance_testing.go`, commit
+`ac960937b97a7b0015ab3d1b7fe5c3c1518aec80`), every one of its 14 tests considered, and each entry carries its line
+citations. The linter rejects a waiver for any of them, and the classifier ignores one that gets past the linter. The
+runner takes the SDK version from each connector's own `go.mod`, so a name-pattern backstop covers tests an other
+version may add; the backstop has no citation and errs towards refusing a waiver.
 
 ## Not done yet
 

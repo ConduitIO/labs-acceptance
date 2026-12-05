@@ -5,14 +5,14 @@
   "description": "Per-connector evidence record. Produced by the runner on a job that executes third-party code, so consumers must validate it and treat every field as untrusted. internal/labsaccept (Result.Validate) is the enforcing implementation; a test keeps this file's enums and field list in step with it.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "repo", "commit", "suite", "system", "outcome", "reason", "sdk_version", "commons_version", "go_directive", "go_toolchain", "acceptance_suite", "runs", "tests", "skips", "fake_indicators", "binary_sha256", "image_digests", "run_url", "ran_at", "runner_version"],
+  "required": ["schema_version", "repo", "commit", "suite", "system", "outcome", "reason", "sdk_version", "commons_version", "go_directive", "go_toolchain", "acceptance_suite", "runs", "tests", "skips", "waived", "fake_indicators", "binary_sha256", "image_digests", "run_url", "ran_at", "runner_version"],
   "properties": {
     "schema_version": {"const": 1},
     "repo": {"type": "string", "pattern": "^conduitio-labs/conduit-connector-[a-z0-9][a-z0-9-]*$"},
     "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The pinned commit that was checked out and verified."},
     "suite": {"enum": ["v1", "v2"]},
     "system": {"enum": ["real", "fake"], "description": "As declared in the manifest. A pass requires real."},
-    "outcome": {"enum": ["data-integrity-open", "pass", "fail", "skipped", "no-test", "fake", "flaky", "needs-secrets", "build-failed", "timeout", "pending", "infra-failed"], "description": "data-integrity-open is assigned by the integrity gate, never by a run."},
+    "outcome": {"enum": ["data-integrity-open", "pass", "pass-waived", "fail", "skipped", "no-test", "fake", "flaky", "needs-secrets", "build-failed", "timeout", "pending", "infra-failed"], "description": "data-integrity-open is assigned by the integrity gate, never by a run."},
     "reason": {"type": "string", "maxLength": 500},
     "sdk_version": {"type": "string", "description": "conduit-connector-sdk version in the pinned go.mod, or none."},
     "commons_version": {"type": "string"},
@@ -35,6 +35,10 @@
       "items": {"type": "object", "additionalProperties": false, "required": ["name", "result"], "properties": {"name": {"type": "string", "maxLength": 500}, "result": {"enum": ["pass", "fail", "skip", "incomplete"]}}}
     },
     "skips": {"type": "array", "maxItems": 2000, "items": {"type": "string", "maxLength": 500}},
+    "waived": {
+      "type": "array", "maxItems": 2000, "description": "Reviewed waivers (waivers.yaml) that covered a skipped or failing test. Non-empty only for pass-waived.",
+      "items": {"type": "object", "additionalProperties": false, "required": ["test", "result", "reason", "issue", "expires"], "properties": {"test": {"type": "string", "maxLength": 500}, "result": {"enum": ["skip", "fail"]}, "reason": {"type": "string", "maxLength": 500}, "issue": {"type": "string", "pattern": "^https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/issues/[0-9]{1,9}$"}, "expires": {"type": "string", "format": "date"}}}
+    },
     "fake_indicators": {"type": "array", "maxItems": 50, "items": {"type": "string", "maxLength": 500}},
     "binary_sha256": {"type": "string", "pattern": "^([0-9a-f]{64})?$", "description": "sha256 of the test binary the runner compiled and executed. Required for a pass."},
     "image_digests": {

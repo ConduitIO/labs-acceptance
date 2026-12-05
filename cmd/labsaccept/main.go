@@ -26,6 +26,8 @@ func main() {
 	switch os.Args[1] {
 	case "lint":
 		err = cmdLint(os.Args[2:])
+	case "lint-waivers":
+		err = cmdLintWaivers(os.Args[2:])
 	case "plan":
 		err = cmdPlan(os.Args[2:])
 	case "run":
@@ -48,7 +50,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: labsaccept lint|plan|run|aggregate|sandbox|workflows|validate [flags]")
+	fmt.Fprintln(os.Stderr, "usage: labsaccept lint|lint-waivers|plan|run|aggregate|sandbox|workflows|validate [flags]")
 	os.Exit(2)
 }
 
@@ -62,6 +64,41 @@ func cmdLint(args []string) error {
 	}
 	fmt.Printf("manifest ok: %d entries\n", len(m))
 	return nil
+}
+
+// cmdLintWaivers validates waivers.yaml against the manifest and the 90-day cap.
+// The cap needs each entry's commit date, so it needs the full git history.
+func cmdLintWaivers(args []string) error {
+	fs := flag.NewFlagSet("lint-waivers", flag.ExitOnError)
+	manifest := fs.String("manifest", "manifest.yaml", "manifest path")
+	waivers := fs.String("waivers", "waivers.yaml", "waivers path")
+	_ = fs.Parse(args)
+	m, err := labsaccept.LoadManifest(*manifest)
+	if err != nil {
+		return err
+	}
+	ws, err := labsaccept.LoadWaivers(*waivers, m)
+	if err != nil {
+		return err
+	}
+	dates, err := labsaccept.WaiverCommitDates(*waivers, ws, time.Now())
+	if err != nil {
+		return err
+	}
+	if err := labsaccept.CheckWaiverDates(ws, dates); err != nil {
+		return err
+	}
+	fmt.Printf("waivers ok: %d entries\n", len(ws))
+	return nil
+}
+
+// loadWaiversFlag loads waivers when a path was given. An unreadable or invalid
+// file is an error, never "no waivers".
+func loadWaiversFlag(path string, m labsaccept.Manifest) (labsaccept.Waivers, error) {
+	if path == "" {
+		return nil, nil
+	}
+	return labsaccept.LoadWaivers(path, m)
 }
 
 // cmdPlan prints the GitHub Actions matrix for entries the runner executes itself.
@@ -97,8 +134,13 @@ func cmdRun(ctx context.Context, args []string) error {
 	runs := fs.Int("runs", 2, "consecutive runs that must agree")
 	project := fs.String("compose-project", "", "unique compose project name")
 	rmi := fs.Bool("rmi", false, "remove compose images afterwards")
+	waiversPath := fs.String("waivers", "", "reviewed waivers file (waivers.yaml); empty means none")
 	_ = fs.Parse(args)
 	m, err := labsaccept.LoadManifest(*manifest)
+	if err != nil {
+		return err
+	}
+	ws, err := loadWaiversFlag(*waiversPath, m)
 	if err != nil {
 		return err
 	}
@@ -108,7 +150,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	}
 	res, err := labsaccept.RunEntry(ctx, e, labsaccept.RunOptions{
 		BaseURL: *baseURL, AllowFileProtocol: *fileProto, RunURL: *runURL, Runs: *runs, ComposeProject: *project,
-		RemoveImages: *rmi, RunnerVersion: version,
+		RemoveImages: *rmi, RunnerVersion: version, Waivers: ws,
 		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
 	})
 	if err != nil {
@@ -140,6 +182,7 @@ func cmdAggregate(args []string) error {
 	summary := fs.String("summary", "", "Markdown summary file to append to (e.g. $GITHUB_STEP_SUMMARY)")
 	runURL := fs.String("run-url", "", "CI run URL")
 	entry := fs.String("entry", "", "the one manifest repo this run is dedicated to; results for any other connector are refused")
+	waiversPath := fs.String("waivers", "", "reviewed waivers file (waivers.yaml); empty means none")
 	_ = fs.Parse(args)
 	raw, err := os.ReadFile(*manifest)
 	if err != nil {
@@ -149,12 +192,22 @@ func cmdAggregate(args []string) error {
 	if err != nil {
 		return err
 	}
-	mx, notes, err := labsaccept.AggregateRun(m, raw, *results, *runURL, *entry, time.Now())
+	ws, err := loadWaiversFlag(*waiversPath, m)
+	if err != nil {
+		return err
+	}
+	mx, notes, err := labsaccept.AggregateRunWaivers(m, raw, ws, *results, *runURL, *entry, time.Now())
 	if err != nil {
 		return err
 	}
 	for _, n := range notes {
 		fmt.Fprintln(os.Stderr, "note:", n)
+	}
+	// Waivers that did not apply are flagged as annotations, not failures.
+	for _, e := range mx.Entries {
+		for _, n := range e.WaiverNotes {
+			fmt.Printf("::warning title=waiver::%s: %s\n", labsaccept.Sanitize(e.Repo), labsaccept.Sanitize(n))
+		}
 	}
 	b, err := json.MarshalIndent(mx, "", "  ")
 	if err != nil {

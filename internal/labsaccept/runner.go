@@ -37,6 +37,10 @@ type RunOptions struct {
 	RemoveImages bool
 	// RunnerVersion is recorded in the result.
 	RunnerVersion string
+	// Waivers are the reviewed waivers from waivers.yaml. Empty means none.
+	Waivers Waivers
+	// Now is the clock used to expire waivers. Default time.Now.
+	Now func() time.Time
 	// Logf receives progress lines. Default: discarded.
 	Logf func(format string, args ...any)
 }
@@ -53,6 +57,9 @@ func (o *RunOptions) defaults(e Entry) {
 	}
 	if o.RunnerVersion == "" {
 		o.RunnerVersion = "dev"
+	}
+	if o.Now == nil {
+		o.Now = time.Now
 	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
@@ -77,6 +84,7 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 		SDKVersion: "none", CommonsVersion: "none",
 		AcceptanceSuite: AcceptanceSuite{Level: e.Suite},
 		Runs:            []RunRecord{}, Tests: []TestResult{}, Skips: []string{}, FakeIndicators: []string{}, ImageDigests: []ImageDigest{},
+		Waived: []AppliedWaiver{},
 		RunURL: o.RunURL, RanAt: time.Now().UTC().Format(time.RFC3339), RunnerVersion: o.RunnerVersion,
 	}
 	fail := func(oc Outcome, format string, a ...any) (Result, error) {
@@ -170,14 +178,18 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 	var last Classification
 	for i := 1; i <= o.Runs; i++ {
 		o.Logf("run %d/%d", i, o.Runs)
-		rec, c := execute(ctx, bin, pkgDir, runHome, runTmp, work, e, runRe)
+		rec, c := execute(ctx, bin, pkgDir, runHome, runTmp, work, e, runRe, WaiverContext{Connector: e.Repo, SHA: e.Commit, Waivers: o.Waivers, Now: o.Now()})
 		res.Runs = append(res.Runs, rec)
 		last = c
-		if c.Outcome != OutcomePass {
+		if c.Outcome != OutcomePass && c.Outcome != OutcomePassWaived {
 			break
 		}
 	}
 	res.Tests, res.Skips = last.Tests, last.Skips
+	res.Waived = last.Waived
+	if res.Waived == nil {
+		res.Waived = []AppliedWaiver{}
+	}
 	if res.Tests == nil {
 		res.Tests = []TestResult{}
 	}
@@ -199,10 +211,13 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 
 	// Repeatable: a pass on run 1 and a non-pass later is flaky, not a pass.
 	outcome, reason := last.Outcome, last.Reason
-	if len(res.Runs) > 1 && last.Outcome != OutcomePass {
-		outcome, reason = OutcomeFlaky, fmt.Sprintf("run 1 passed, run %d was %s: %s", len(res.Runs), last.Outcome, last.Reason)
+	if len(res.Runs) > 1 && (last.Outcome != OutcomePass && last.Outcome != OutcomePassWaived || res.Runs[0].Outcome != last.Outcome) {
+		outcome, reason = OutcomeFlaky, fmt.Sprintf("run 1 was %s, run %d was %s: %s", res.Runs[0].Outcome, len(res.Runs), last.Outcome, last.Reason)
 	}
-	if outcome == OutcomePass {
+	if outcome != last.Outcome {
+		res.Waived = []AppliedWaiver{}
+	}
+	if outcome == OutcomePass || outcome == OutcomePassWaived {
 		switch {
 		case e.System == SystemFake:
 			outcome, reason = OutcomeFake, "manifest declares the system as a fake; a fake is not the real system"
@@ -210,10 +225,13 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 			outcome, reason = OutcomeFake, "manifest declares a real system but the test package imports a fake: "+strings.Join(res.FakeIndicators, ", ")
 		}
 	}
+	if outcome != OutcomePassWaived {
+		res.Waived = []AppliedWaiver{}
+	}
 	return fail(outcome, "%s", reason)
 }
 
-func execute(ctx context.Context, bin, pkgDir, home, tmp, work string, e Entry, runRe *regexp.Regexp) (RunRecord, Classification) {
+func execute(ctx context.Context, bin, pkgDir, home, tmp, work string, e Entry, runRe *regexp.Regexp, wc WaiverContext) (RunRecord, Classification) {
 	start := time.Now()
 	rctx, cancel := context.WithTimeout(ctx, e.TimeoutDuration())
 	defer cancel()
@@ -272,7 +290,7 @@ func execute(ctx context.Context, bin, pkgDir, home, tmp, work string, e Entry, 
 		rec.Outcome = OutcomeFail
 		return rec, Classification{Outcome: OutcomeFail, Reason: Sanitize(err.Error())}
 	}
-	c := Classify(evs, exit, runRe)
+	c := ClassifyWithWaivers(evs, exit, runRe, wc)
 	rec.Outcome = c.Outcome
 	rec.Total, rec.Passed, rec.Skipped, rec.Failed = c.Counts()
 	return rec, c

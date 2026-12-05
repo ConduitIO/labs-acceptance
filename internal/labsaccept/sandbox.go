@@ -57,7 +57,13 @@ type SweepOutcome struct {
 // still be running when a later step holds the job's runtime token (readable
 // from that step's /proc/<pid>/environ by the same user, or by root through
 // sudo). It returns an error if anything remains after the final round, and the
-// job must then fail: a result produced beside a live stranger cannot be trusted.
+// job must then fail: a result produced beside a live stranger is not worth keeping.
+//
+// The sweep is hygiene, not a security control. It narrows what a stray process
+// can read; it does not contain a connector that is trying to get around it
+// (it can race the sweep, or act through the runner user's sudo and docker
+// access before the sweep starts). The limit on damage is that each connector
+// runs in its own workflow run with no secrets in it.
 //
 // The sweep's own process and its ancestors are never killed. Container
 // runtime processes (containerd shims and their children) are left to the

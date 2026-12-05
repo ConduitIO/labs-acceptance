@@ -1,0 +1,28 @@
+# 2026/12/04 17:10:33.351927 [TestClassifyWaiversProperty] [rapid] draw events: []labsaccept.Event{labsaccept.Event{Action:"pass", Package:"p", Test:"TestAcceptance", Output:""}, labsaccept.Event{Action:"pass", Package:"p", Test:"TestAcceptance/TestSource_Configure_Success", Output:""}, labsaccept.Event{Action:"fail", Package:"p", Test:"TestAcceptance/TestSource_Read_Success", Output:""}}
+# 2026/12/04 17:10:33.351941 [TestClassifyWaiversProperty] [rapid] draw code: 0
+# 2026/12/04 17:10:33.351943 [TestClassifyWaiversProperty] [rapid] draw waivers: []labsaccept.Waiver{labsaccept.Waiver{Connector:"conduitio-labs/conduit-connector-aa", SHA:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Test:"TestAcceptance/TestSource_Read_Success", Reason:"r", Issue:"https://github.com/conduitio-labs/conduit-connector-aa/issues/7", Expires:"2027-01-31", Line:0}}
+# 2026/12/04 17:10:33.351954 [TestClassifyWaiversProperty] denylisted test TestAcceptance/TestSource_Read_Success waived
+# 
+v0.4.8#7916775920107425982
+0x5555555555555
+0x0
+0x1
+0x0
+0x0
+0x5555555555555
+0x0
+0x1
+0x0
+0x1
+0x5555555555555
+0x38e38e38e38e4
+0x2
+0x38e38e38e38e4
+0x3
+0x0
+0x0
+0x0
+0xaaaaaaaaaaaaa
+0x38e38e38e38e4
+0x3
+0x0

@@ -1,0 +1,10 @@
+# Reviewed skip waivers. See "Waivers" in README.md. Changes need the owner's review (CODEOWNERS).
+#
+# Each entry: connector (manifest repo), sha (the manifest pin), test (exact subtest name),
+# reason, issue (GitHub issue URL), expires (YYYY-MM-DD, at most 90 days after the entry's
+# commit date). Tests that guard data integrity can never be waived: see
+# internal/labsaccept/denylist.go.
+#
+# No waivers yet. conduit-connector-nats-pubsub skips three tests and all three are on the
+# denylist, so it has no waiver and stays unlisted.
+[]
