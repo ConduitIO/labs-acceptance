@@ -5,9 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"sort"
@@ -87,7 +85,7 @@ func Sweep(ctx context.Context, snap Snapshot, logf func(string, ...any)) (Sweep
 		if err != nil {
 			return out, err
 		}
-		lastP = selectVictims(procs, had, os.Getpid(), procHasNoExe)
+		lastP = selectVictims(procs, had, os.Getpid(), hasLiveThreads)
 		for _, pid := range lastP {
 			if err := killPID(ctx, pid); err != nil {
 				logf("kill -9 %d failed: %v", pid, err)
@@ -128,10 +126,12 @@ func Sweep(ctx context.Context, snap Snapshot, logf func(string, ...any)) (Sweep
 //
 // Kernel threads (pid 2, kthreadd, and its descendants, such as the kworkers a
 // Docker teardown spawns) ignore SIGKILL and kill returns 0, so they reappear
-// as victims every round and the sweep never converges. A process with no
-// executable (noExe reports /proc/<pid>/exe missing) is a kernel thread too.
-// noExe may be nil.
-func selectVictims(procs []procInfo, had map[int]bool, self int, noExe func(pid int) bool) []int {
+// as victims every round and the sweep never converges.
+//
+// A "Z" process is skipped unless liveThreads reports other threads still
+// running: when a main thread exits first, ps shows "Zl" but the process is
+// alive, and SIGKILL to its pid kills the whole group. liveThreads may be nil.
+func selectVictims(procs []procInfo, had map[int]bool, self int, liveThreads func(pid int) bool) []int {
 	byPID := map[int]procInfo{}
 	for _, p := range procs {
 		byPID[p.pid] = p
@@ -160,10 +160,13 @@ func selectVictims(procs []procInfo, had map[int]bool, self int, noExe func(pid 
 	}
 	var v []int
 	for _, p := range procs {
-		if had[p.pid] || protected[p.pid] || strings.HasPrefix(p.stat, "Z") || inRuntime(p.pid) {
+		if had[p.pid] || protected[p.pid] || inRuntime(p.pid) {
 			continue
 		}
-		if p.pid == 2 || isDescendant(byPID, p.pid, 2) || (noExe != nil && noExe(p.pid)) {
+		if strings.HasPrefix(p.stat, "Z") && !(liveThreads != nil && liveThreads(p.pid)) {
+			continue
+		}
+		if p.pid == 2 || isDescendant(byPID, p.pid, 2) {
 			continue
 		}
 		// The ps and docker children of this very sweep are descendants of self.
@@ -203,15 +206,20 @@ func killPID(ctx context.Context, pid int) error {
 	return err
 }
 
-// procHasNoExe reports a Linux kernel thread: /proc/<pid>/exe does not exist.
-// Permission errors (another user's process) and a missing /proc (not Linux)
-// answer false, so those processes stay candidates.
-func procHasNoExe(pid int) bool {
-	if _, err := os.Stat("/proc/self"); err != nil {
+// hasLiveThreads reports a process with more than one thread in
+// /proc/<pid>/status. Anywhere /proc is missing or unreadable it answers false.
+func hasLiveThreads(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
 		return false
 	}
-	_, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
-	return errors.Is(err, fs.ErrNotExist)
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, "Threads:"); ok {
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			return err == nil && n > 1
+		}
+	}
+	return false
 }
 
 // logSurvivors says what the processes that outlived every round are, so a

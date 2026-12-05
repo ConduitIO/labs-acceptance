@@ -28,18 +28,14 @@ func wctx(ws Waivers) WaiverContext {
 
 // skipStream is a suite where subCfg is skipped and subPass passes.
 func skipStream(skipped string) []Event {
-	return []Event{
-		ev("run", "TestAcceptance"), ev("run", subPass), ev("pass", subPass),
-		ev("run", skipped), ev("skip", skipped), ev("pass", "TestAcceptance"),
-	}
+	evs := append([]Event{ev("run", "TestAcceptance"), ev("run", subPass), ev("pass", subPass)}, suiteEvents("TestAcceptance")...)
+	return append(evs, ev("run", skipped), ev("skip", skipped), ev("pass", "TestAcceptance"))
 }
 
 // failStream is a suite where failed fails (so its parent fails and the binary exits 1).
 func failStream(failed string) []Event {
-	return []Event{
-		ev("run", "TestAcceptance"), ev("run", subPass), ev("pass", subPass),
-		ev("run", failed), ev("fail", failed), ev("fail", "TestAcceptance"), {Action: "fail", Package: "p"},
-	}
+	evs := append([]Event{ev("run", "TestAcceptance"), ev("run", subPass), ev("pass", subPass)}, suiteEvents("TestAcceptance")...)
+	return append(evs, ev("run", failed), ev("fail", failed), ev("fail", "TestAcceptance"), Event{Action: "fail", Package: "p"})
 }
 
 // An SDK version with no cited list refuses a waiver that is waivable in a cited
@@ -78,6 +74,13 @@ func TestClassifyWaivers(t *testing.T) {
 		{"denylisted waiver is ignored", skipStream(subRead), Exit{}, waiverFor(subRead, nil), OutcomeSkipped, 0, "never waivable"},
 		// The probe: a connector wraps the suite per mode and skips the wrapper. The
 		// five denied tests under it never ran, so this must not be pass-waived.
+		// The reviewer's probe: the wrapper is named like a waivable test, skipped,
+		// and none of the denied tests ran under it.
+		{"renamed wrapper skip is not pass-waived", []Event{
+			ev("run", "TestAcceptance"), ev("run", subPass), ev("pass", subPass), ev("run", "TestAcceptance/cdc"),
+			ev("run", "TestAcceptance/cdc/TestSource_Configure_Success"), ev("skip", "TestAcceptance/cdc/TestSource_Configure_Success"),
+			ev("pass", "TestAcceptance/cdc"), ev("pass", "TestAcceptance")}, Exit{},
+			waiverFor("TestAcceptance/cdc/TestSource_Configure_Success", nil), OutcomeSkipped, 0, "not a real SDK suite instance"},
 		{"wrapper node skip cannot be waived", skipStream("TestAcceptance/cdc"), Exit{}, waiverFor("TestAcceptance/cdc", nil), OutcomeSkipped, 0, "not one of the"},
 		{"wrapper node failure stays fail", failStream("TestAcceptance/cdc"), Exit{Code: 1}, waiverFor("TestAcceptance/cdc", nil), OutcomeFail, 0, "not one of the"},
 		{"prefix of a waivable name", skipStream("TestAcceptance/TestSource_Configure"), Exit{}, waiverFor("TestAcceptance/TestSource_Configure", nil), OutcomeSkipped, 0, "not one of the"},

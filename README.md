@@ -165,9 +165,17 @@ opened connector). The dispatcher `Test` is neither; it runs the others. Cited t
 It is an allowlist. The final `/` segment of a waiver's test must equal, exactly and case-sensitively, one of the
 waivable names. A wrapper node such as `TestAcceptance/cdc`, a prefix, a case variant, a regexp metacharacter or a
 subtest of an SDK test is refused. A connector whose SDK version has no cited entry has every waiver refused, with
-that reason in the result; supporting a new SDK version means reading its suite and adding a cited entry. The linter
-reads the version from `go.mod` at the pinned SHA (raw.githubusercontent.com, so lint needs network when there are
-waivers), the classifier from the run's checkout, and `aggregate` from the result; each applies the same rule on its own.
+that reason in the result; supporting a new SDK version means reading its suite and adding a cited entry.
+
+The version is taken from the build, not from go.mod text. Builds run with `GOWORK=off`; after the test binary is
+built, `go list -deps -test` names the module of every linked package (`go version -m` has no dependency lines for
+test binaries). A replacement of the SDK module, a fork or a local path, is a build-fail, and so is a go.mod version
+that differs from the built one. The linter pre-checks go.mod at the pinned SHA, but the classifier decides on the
+built version, and `aggregate` on the version in the result.
+
+A waiver also needs a real suite instance: the waived node's parent must have, as direct children in the run, every
+denied test of that SDK version, each ending in `pass`. A connector-defined wrapper that borrows a waivable name
+(`TestAcceptance/cdc/TestSource_Configure_Success` skipped before the SDK suite runs) therefore does not apply.
 
 ## Not done yet
 

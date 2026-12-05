@@ -196,7 +196,7 @@ func TestParsePS(t *testing.T) {
 
 // Kernel threads ignore SIGKILL: the same three pids came back as victims in all
 // six rounds of run 47459965390 and the sweep never converged. They are children
-// of kthreadd (pid 2), or have no /proc/<pid>/exe; neither is a victim.
+// of kthreadd (pid 2); none is a victim.
 func TestSelectVictimsSkipsKernelThreads(t *testing.T) {
 	procs := []procInfo{
 		{1, 0, "Ss", "init"},
@@ -205,17 +205,29 @@ func TestSelectVictimsSkipsKernelThreads(t *testing.T) {
 		{300, 200, "Sl", "labsaccept"}, // self
 		{6414, 2, "I", "kworker/1:2"},  // child of kthreadd
 		{6415, 6414, "I", "kworker-child"},
-		{9665, 1, "S", "kswapd-ish"}, // reparented, no exe
-		{400, 1, "S", "sleep"},       // a real stranger
+		{400, 1, "S", "sleep"}, // a real stranger
 	}
-	had := map[int]bool{1: true}
-	noExe := func(pid int) bool { return pid == 9665 }
-	got := selectVictims(procs, had, 300, noExe)
+	got := selectVictims(procs, map[int]bool{1: true}, 300, nil)
 	if want := []int{400}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("victims %v, want %v", got, want)
 	}
-	// Without the exe check the reparented thread is a victim; descendants of pid 2 never are.
-	if all := selectVictims(procs, had, 300, nil); !reflect.DeepEqual(all, []int{400, 9665}) {
-		t.Fatalf("without the exe check: %v", all)
+}
+
+// A process whose main thread exited while other threads run shows as "Zl" but is
+// alive; it is a victim. A plain zombie is not.
+func TestSelectVictimsZlWithLiveThreads(t *testing.T) {
+	procs := []procInfo{
+		{1, 0, "Ss", "init"},
+		{300, 1, "Sl", "labsaccept"}, // self
+		{500, 1, "Zl", "leaderless"}, // threads still running
+		{600, 1, "Z", "defunct"},     // zombie, nothing left
+	}
+	live := func(pid int) bool { return pid == 500 }
+	got := selectVictims(procs, map[int]bool{1: true}, 300, live)
+	if want := []int{500}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("victims %v, want %v", got, want)
+	}
+	if got := selectVictims(procs, map[int]bool{1: true}, 300, nil); len(got) != 0 {
+		t.Fatalf("without a live-thread check zombies must be skipped, got %v", got)
 	}
 }

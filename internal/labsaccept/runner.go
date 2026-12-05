@@ -148,6 +148,20 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 	if _, err := os.Stat(bin); err != nil {
 		return fail(OutcomeNoTest, "package %q has no test files, so no test binary was built", e.PackageDir())
 	}
+	// The SDK version that decides which waivers are allowed comes from the build,
+	// not from go.mod text: a replace directive makes the text lie. go version -m
+	// has no dependency lines for test binaries, so ask go list for the module of
+	// every package the test binary links.
+	built, err := builtSDKVersion(ctx, src, buildEnv, e.PackageDir())
+	if err != nil {
+		return fail(OutcomeBuildFail, "cannot determine the SDK version from the build: %v", err)
+	}
+	if built != "none" && built != res.SDKVersion {
+		return fail(OutcomeBuildFail, "go.mod requires conduit-connector-sdk %s but the build uses %s", res.SDKVersion, built)
+	}
+	res.SDKVersion = built
+	res.AcceptanceSuite.Revision = "sdk@" + built
+
 	sum, err := fileSHA256(bin)
 	if err != nil {
 		return fail(OutcomeBuildFail, "hashing test binary: %v", err)
@@ -366,7 +380,8 @@ func checkout(ctx context.Context, dir string, o RunOptions, e Entry) error {
 }
 
 func buildEnvironment() []string {
-	env := []string{"GOFLAGS=-mod=readonly", "GIT_TERMINAL_PROMPT=0"}
+	// GOWORK=off: a go.work in the connector repository must not redirect any module.
+	env := []string{"GOFLAGS=-mod=readonly", "GOWORK=off", "GIT_TERMINAL_PROMPT=0"}
 	for _, k := range []string{"PATH", "HOME", "GOPATH", "GOMODCACHE", "GOCACHE", "GOTOOLCHAIN", "GOPROXY", "GONOSUMDB", "GOSUMDB", "TMPDIR", "CGO_ENABLED", "GOROOT", "SSL_CERT_FILE"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
@@ -485,6 +500,45 @@ func modVersion(goMod []byte, module string) string {
 		return string(m[1])
 	}
 	return "none"
+}
+
+const sdkModule = "github.com/conduitio/conduit-connector-sdk"
+
+// builtSDKVersion is a variable so a test can stand in for a build that links
+// the real SDK, which needs the network.
+var builtSDKVersion = goListSDKVersion
+
+func goListSDKVersion(ctx context.Context, src string, env []string, pkg string) (string, error) {
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	out, err := runCmd(lctx, src, env, 1<<22, "go", "list", "-deps", "-test", "-mod=readonly",
+		"-f", "{{with .Module}}{{.Path}}\t{{.Version}}\t{{with .Replace}}{{.Path}}{{end}}{{end}}", "./"+pkg)
+	if err != nil {
+		return "", errors.New(firstLine(out, err))
+	}
+	return parseBuiltSDK(out)
+}
+
+// parseBuiltSDK reads "module<TAB>version<TAB>replacement" lines, one per linked
+// package. It returns the SDK module's version, "none" if the SDK is not linked,
+// and an error for any replacement (a fork or a local path) or when the SDK
+// appears with two versions.
+func parseBuiltSDK(out []byte) (string, error) {
+	version := "none"
+	for _, l := range strings.Split(string(out), "\n") {
+		f := strings.Split(strings.TrimRight(l, "\r"), "\t")
+		if len(f) < 3 || !strings.EqualFold(f[0], sdkModule) {
+			continue
+		}
+		if f[2] != "" {
+			return "", fmt.Errorf("%s is replaced by %s; a replaced SDK is not the suite the waiver lists are cited against", sdkModule, f[2])
+		}
+		if version != "none" && version != f[1] {
+			return "", fmt.Errorf("%s is linked at two versions, %s and %s", sdkModule, version, f[1])
+		}
+		version = f[1]
+	}
+	return version, nil
 }
 
 func goDirective(goMod []byte) string {

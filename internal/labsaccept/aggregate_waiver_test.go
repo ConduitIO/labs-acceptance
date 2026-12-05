@@ -19,7 +19,7 @@ func waivedResult() Result {
 	r.Outcome = OutcomePassWaived
 	r.RunURL = wRunURL
 	r.Runs = []RunRecord{{Outcome: OutcomePassWaived}, {Outcome: OutcomePassWaived}}
-	r.Tests = []TestResult{{Name: "TestAcceptance", Result: "pass"}, {Name: subPass, Result: "pass"}, {Name: subCfg, Result: "skip"}}
+	r.Tests = suite(TestResult{Name: subPass, Result: "pass"}, TestResult{Name: subCfg, Result: "skip"})
 	r.Skips = []string{subCfg}
 	r.Waived = []AppliedWaiver{{Test: subCfg, Result: "skip", Reason: "tracked gap", Issue: wIss, Expires: "2027-01-31"}}
 	return r
@@ -55,9 +55,9 @@ func TestValidatePassWaived(t *testing.T) {
 		"fake system":               func(r *Result) { r.System = SystemFake },
 		"no binary hash":            func(r *Result) { r.BinarySHA256 = "" },
 		"waived test absent":        func(r *Result) { r.Waived[0].Test = "TestAcceptance/TestSource_Nope" },
-		"waived test passed":        func(r *Result) { r.Tests[2].Result = "pass" },
+		"waived test passed":        func(r *Result) { r.Tests[len(r.Tests)-1].Result = "pass" },
 		"waived entry bad issue":    func(r *Result) { r.Waived[0].Issue = "https://example.com" },
-		"denylisted test is waived": func(r *Result) { r.Tests[2].Name = subRead; r.Waived[0].Test = subRead },
+		"denylisted test is waived": func(r *Result) { r.Tests[len(r.Tests)-1].Name = subRead; r.Waived[0].Test = subRead },
 		"waived list on a plain pass": func(r *Result) {
 			r.Outcome = OutcomePass
 			r.Runs = []RunRecord{{Outcome: OutcomePass}, {Outcome: OutcomePass}}
@@ -142,6 +142,20 @@ func TestAggregateWaivers(t *testing.T) {
 			t.Fatalf("a wrapper-node waiver produced %s", row.Outcome)
 		}
 	})
+	t.Run("renamed wrapper is not pass-waived", func(t *testing.T) {
+		const w = "TestAcceptance/cdc/TestSource_Configure_Success"
+		r := waivedResult()
+		r.Tests = []TestResult{{Name: "TestAcceptance", Result: "pass"}, {Name: subPass, Result: "pass"}, {Name: "TestAcceptance/cdc", Result: "pass"}, {Name: w, Result: "skip"}}
+		r.Skips = []string{w}
+		r.Waived[0].Test = w
+		_, row := aggregateOne(t, r, waiverFor(w, nil), wNow)
+		if row.Outcome == OutcomePassWaived || row.Outcome == OutcomePass {
+			t.Fatalf("a renamed wrapper produced %s (%s)", row.Outcome, row.Reason)
+		}
+		if !strings.Contains(strings.Join(row.WaiverNotes, "|"), "not a real SDK suite instance") {
+			t.Fatalf("notes %v", row.WaiverNotes)
+		}
+	})
 	t.Run("sdk version with no cited list is not pass-waived", func(t *testing.T) {
 		for _, sdk := range []string{"v0.13.0", "none"} {
 			r := waivedResult()
@@ -187,6 +201,11 @@ func TestAggregateWaivers(t *testing.T) {
 // real test binary, one waiver.
 func TestRunFixtureWithWaiver(t *testing.T) {
 	base, heads := fixtureRepos(t)
+	// The fixture cannot link the real SDK offline; the real lookup is covered by
+	// TestRunFixtureRefusesReplacedSDK and TestParseBuiltSDK.
+	orig := builtSDKVersion
+	builtSDKVersion = func(context.Context, string, []string, string) (string, error) { return "v0.14.1", nil }
+	t.Cleanup(func() { builtSDKVersion = orig })
 	e := Entry{Repo: "conduitio-labs/conduit-connector-skip", Commit: heads["skip"], Suite: SuiteV1, System: SystemReal, Services: ServicesNone}
 	test := "TestAcceptance/TestSource_Configure_Success"
 	ws := Waivers{{Connector: e.Repo, SHA: e.Commit, Test: test, Reason: "needs credentials", Issue: wIss, Expires: "2027-01-31"}}
@@ -210,5 +229,73 @@ func TestRunFixtureWithWaiver(t *testing.T) {
 	}
 	if got := run(nil, wNow); got.Outcome != OutcomeSkipped {
 		t.Fatalf("no waivers: outcome %s", got.Outcome)
+	}
+}
+
+// The SDK version comes from the build, never from go.mod text.
+func TestParseBuiltSDK(t *testing.T) {
+	const m = "github.com/conduitio/conduit-connector-sdk"
+	good := "example.com/x\t\t\n" + m + "\tv0.14.1\t\n" + m + "\tv0.14.1\t\ngithub.com/other/dep\tv1.0.0\t\n"
+	for name, tc := range map[string]struct {
+		out     string
+		want    string
+		wantErr string
+	}{
+		"linked":                      {good, "v0.14.1", ""},
+		"not linked":                  {"example.com/x\t\t\n", "none", ""},
+		"replace to a fork":           {m + "\tv0.14.1\tgithub.com/evil/sdk\n", "", "is replaced by github.com/evil/sdk"},
+		"replace local path":          {m + "\tv0.14.1\t./sdkfork\n", "", "is replaced by ./sdkfork"},
+		"replace beside a clean line": {good + m + "\tv0.14.1\t../fork\n", "", "is replaced"},
+		"two versions":                {m + "\tv0.14.1\t\n" + m + "\tv0.12.0\t\n", "", "two versions"},
+		"case variant path":           {"github.com/ConduitIO/conduit-connector-sdk\tv0.14.1\t../x\n", "", "is replaced"},
+	} {
+		got, err := parseBuiltSDK([]byte(tc.out))
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s: err %v, want %q", name, err, tc.wantErr)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%s: %q %v, want %q", name, got, err, tc.want)
+		}
+	}
+}
+
+func TestBuildEnvironmentDisablesWorkspaces(t *testing.T) {
+	t.Setenv("GOWORK", "/evil/go.work")
+	for _, e := range buildEnvironment() {
+		if e == "GOWORK=off" {
+			return
+		}
+		if strings.HasPrefix(e, "GOWORK=") {
+			t.Fatalf("GOWORK leaked into the build: %s", e)
+		}
+	}
+	t.Fatal("GOWORK=off is not set for builds")
+}
+
+// A replace to a local path is refused by a real build, and a go.work that would
+// redirect the SDK does not take effect (the build fails to resolve it instead of
+// linking the fork).
+func TestRunFixtureSDKRedirects(t *testing.T) {
+	base, heads := fixtureRepos(t)
+	if res := runFixture(t, base, heads, "sdkreplace", ""); res.Outcome != OutcomeBuildFail || !strings.Contains(res.Reason, "is replaced by") {
+		t.Fatalf("replace: outcome %s (%s)", res.Outcome, res.Reason)
+	}
+	if res := runFixture(t, base, heads, "sdkgowork", ""); res.Outcome != OutcomeBuildFail || strings.Contains(res.Reason, "fork") {
+		t.Fatalf("go.work: outcome %s (%s)", res.Outcome, res.Reason)
+	}
+}
+
+// go.mod says one version, the build another: build-failed, no waiver decision.
+func TestRunFixtureSDKVersionMismatch(t *testing.T) {
+	base, heads := fixtureRepos(t)
+	orig := builtSDKVersion
+	builtSDKVersion = func(context.Context, string, []string, string) (string, error) { return "v0.12.0", nil }
+	t.Cleanup(func() { builtSDKVersion = orig })
+	res := runFixture(t, base, heads, "skip", "")
+	if res.Outcome != OutcomeBuildFail || !strings.Contains(res.Reason, "go.mod requires") {
+		t.Fatalf("outcome %s (%s)", res.Outcome, res.Reason)
 	}
 }

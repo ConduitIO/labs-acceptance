@@ -381,6 +381,9 @@ func EvaluateWaivers(ws Waivers, connector, sha, sdkVersion string, tests []Test
 			ev.Notes = append(ev.Notes, fmt.Sprintf("%s: waiver unused, the test passed; remove it", w.Test))
 		case res == "incomplete":
 			ev.Notes = append(ev.Notes, fmt.Sprintf("%s: waiver ignored, the test did not complete (crash or hang is never waivable)", w.Test))
+		case len(integrityNotPassed(sdkVersion, w.Test, final)) > 0:
+			ev.Notes = append(ev.Notes, fmt.Sprintf("%s: waiver ignored, its parent is not a real SDK suite instance: the sibling integrity tests did not all run and pass (%s)",
+				w.Test, strings.Join(integrityNotPassed(sdkVersion, w.Test, final), ", ")))
 		default:
 			if _, dup := ev.Applied[w.Test]; !dup {
 				ev.Applied[w.Test] = w
@@ -388,6 +391,27 @@ func EvaluateWaivers(ws Waivers, connector, sha, sdkVersion string, tests []Test
 		}
 	}
 	return ev
+}
+
+// integrityNotPassed anchors a waiver to a real suite instance. A waiver names a
+// waivable test by its final segment, but the connector defines the nodes above
+// it: a wrapper it names TestSource_Configure_Success and skips would otherwise
+// excuse a mode in which no integrity test ran. The waived node's parent must
+// have, as direct children in this run, every denied test of the SDK version,
+// each ending in pass. It returns the ones that did not.
+func integrityNotPassed(sdkVersion, test string, final map[string]string) []string {
+	suite, ok := SDKSuites[sdkVersion]
+	if !ok {
+		return []string{"no cited suite"}
+	}
+	parent := test[:strings.LastIndex(test, "/")]
+	var bad []string
+	for _, d := range suite.Denied {
+		if final[parent+"/"+d.Name] != "pass" {
+			bad = append(bad, d.Name)
+		}
+	}
+	return bad
 }
 
 func waivableOK(sdk, test string) bool { ok, _ := CheckWaivable(sdk, test); return ok }

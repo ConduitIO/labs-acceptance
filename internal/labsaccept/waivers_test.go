@@ -19,6 +19,27 @@ const (
 
 var wSHA = strings.Repeat("a", 40)
 
+// suite is a TestAcceptance instance in which the five denied v0.14.1 tests
+// passed, plus the given results.
+func suite(extra ...TestResult) []TestResult { return suiteUnder("TestAcceptance", extra...) }
+
+func suiteUnder(parent string, extra ...TestResult) []TestResult {
+	out := []TestResult{{Name: "TestAcceptance", Result: "pass"}}
+	for _, d := range SDKSuites["v0.14.1"].Denied {
+		out = append(out, TestResult{Name: parent + "/" + d.Name, Result: "pass"})
+	}
+	return append(out, extra...)
+}
+
+// suiteEvents is the event stream of the same.
+func suiteEvents(parent string) []Event {
+	var evs []Event
+	for _, d := range SDKSuites["v0.14.1"].Denied {
+		evs = append(evs, ev("run", parent+"/"+d.Name), ev("pass", parent+"/"+d.Name))
+	}
+	return evs
+}
+
 // sdkIs resolves every connector to one SDK version, as its go.mod would.
 func sdkIs(v string) SDKVersionResolver {
 	return func(string, string) (string, error) { return v, nil }
@@ -182,7 +203,7 @@ func TestEvaluateWaivers(t *testing.T) {
 		}
 		return Waivers{w}
 	}
-	skipTests := []TestResult{{Name: wTest, Result: "skip"}}
+	skipTests := suite(TestResult{Name: wTest, Result: "skip"})
 	cases := []struct {
 		name  string
 		ws    Waivers
@@ -192,18 +213,25 @@ func TestEvaluateWaivers(t *testing.T) {
 		note  string
 	}{
 		{"exact match applies", mk(nil), wSHA, skipTests, true, ""},
-		{"waives a failure too", mk(nil), wSHA, []TestResult{{Name: wTest, Result: "fail"}}, true, ""},
+		{"waives a failure too", mk(nil), wSHA, suite(TestResult{Name: wTest, Result: "fail"}), true, ""},
 		{"expired", mk(func(w *Waiver) { w.Expires = "2026-12-03" }), wSHA, skipTests, false, "expired"},
 		{"last day still applies", mk(func(w *Waiver) { w.Expires = "2026-12-04" }), wSHA, skipTests, true, ""},
 		{"sha mismatch", mk(nil), strings.Repeat("b", 40), skipTests, false, "commit"},
 		{"different test", mk(func(w *Waiver) { w.Test = "TestAcceptance/TestSource_Configure_RequiredParams" }), wSHA, skipTests, false, "did not run"},
-		{"test did not run", mk(nil), wSHA, nil, false, "did not run"},
-		{"test passed", mk(nil), wSHA, []TestResult{{Name: wTest, Result: "pass"}}, false, "passed"},
-		{"crash is never waivable", mk(nil), wSHA, []TestResult{{Name: wTest, Result: "incomplete"}}, false, "crash"},
-		{"denylisted", mk(func(w *Waiver) { w.Test = "TestAcceptance/TestSource_Read_Success" }), wSHA, []TestResult{{Name: "TestAcceptance/TestSource_Read_Success", Result: "skip"}}, false, "never waivable"},
-		{"wrapper node", mk(func(w *Waiver) { w.Test = "TestAcceptance/cdc" }), wSHA, []TestResult{{Name: "TestAcceptance/cdc", Result: "skip"}}, false, "not one of the"},
-		{"prefix of a waivable name", mk(func(w *Waiver) { w.Test = "TestAcceptance/TestSource_Configure" }), wSHA, []TestResult{{Name: "TestAcceptance/TestSource_Configure", Result: "skip"}}, false, "not one of the"},
-		{"case variant", mk(func(w *Waiver) { w.Test = "TestAcceptance/testsource_configure_success" }), wSHA, []TestResult{{Name: "TestAcceptance/testsource_configure_success", Result: "skip"}}, false, "not one of the"},
+		{"test did not run", mk(nil), wSHA, suite(), false, "did not run"},
+		{"test passed", mk(nil), wSHA, suite(TestResult{Name: wTest, Result: "pass"}), false, "passed"},
+		{"crash is never waivable", mk(nil), wSHA, suite(TestResult{Name: wTest, Result: "incomplete"}), false, "crash"},
+		{"denylisted", mk(func(w *Waiver) { w.Test = "TestAcceptance/TestSource_Read_Success" }), wSHA, suite(TestResult{Name: "TestAcceptance/TestSource_Read_Success", Result: "skip"}), false, "never waivable"},
+		{"wrapper node", mk(func(w *Waiver) { w.Test = "TestAcceptance/cdc" }), wSHA, suite(TestResult{Name: "TestAcceptance/cdc", Result: "skip"}), false, "not one of the"},
+		{"prefix of a waivable name", mk(func(w *Waiver) { w.Test = "TestAcceptance/TestSource_Configure" }), wSHA, suite(TestResult{Name: "TestAcceptance/TestSource_Configure", Result: "skip"}), false, "not one of the"},
+		{"case variant", mk(func(w *Waiver) { w.Test = "TestAcceptance/testsource_configure_success" }), wSHA, suite(TestResult{Name: "TestAcceptance/testsource_configure_success", Result: "skip"}), false, "not one of the"},
+		// The renamed-wrapper probe: the connector names its per-mode wrapper like a
+		// waivable test and skips it, so no integrity test ran in that mode.
+		{"renamed wrapper", mk(func(w *Waiver) { w.Test = "TestAcceptance/cdc/TestSource_Configure_Success" }), wSHA,
+			suite(TestResult{Name: "TestAcceptance/cdc", Result: "pass"}, TestResult{Name: "TestAcceptance/cdc/TestSource_Configure_Success", Result: "skip"}), false, "not a real SDK suite instance"},
+		{"sibling integrity test failed", mk(nil), wSHA, append(suite(TestResult{Name: wTest, Result: "skip"}), TestResult{Name: "TestAcceptance/TestSource_Read_Timeout", Result: "fail"}), false, "TestSource_Read_Timeout"},
+		{"real suite instance under a mode wrapper", mk(func(w *Waiver) { w.Test = "TestAcceptance/cdc/TestSource_Configure_Success" }), wSHA,
+			suiteUnder("TestAcceptance/cdc", TestResult{Name: "TestAcceptance/cdc/TestSource_Configure_Success", Result: "skip"}), true, ""},
 		{"another connector's waiver is not reported", mk(func(w *Waiver) { w.Connector = "conduitio-labs/conduit-connector-zz" }), wSHA, skipTests, false, ""},
 	}
 	for _, tc := range cases {
