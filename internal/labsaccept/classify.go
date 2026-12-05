@@ -106,8 +106,10 @@ type Classification struct {
 type WaiverContext struct {
 	Connector string
 	SHA       string
-	Waivers   Waivers
-	Now       time.Time
+	// SDKVersion is the connector's conduit-connector-sdk version from go.mod at SHA.
+	SDKVersion string
+	Waivers    Waivers
+	Now        time.Time
 }
 
 // Classify turns one run's event stream and exit status into an outcome.
@@ -126,7 +128,7 @@ func Classify(evs []Event, exit Exit, run *regexp.Regexp) Classification {
 // non-pass results are skips or failures covered by active waivers is
 // pass-waived, never pass. Everything else about the invariant above holds: a
 // waiver does not excuse a non-matching exit status, a crashed or hung test, a
-// failure it does not name, or a denylisted test (see EvaluateWaivers).
+// failure it does not name, or a test outside the SDK version's cited waivable list (see EvaluateWaivers).
 //
 // With waived failures the binary exits 1 and the parents of a failing subtest
 // report fail too; those are accepted only because every leaf failure beneath
@@ -192,7 +194,7 @@ func ClassifyWithWaivers(evs []Event, exit Exit, run *regexp.Regexp, wc WaiverCo
 
 	// Waivers: decide which skips and leaf failures are covered. With no waivers
 	// every set below is empty and the classifier is exactly what it was.
-	ev := EvaluateWaivers(wc.Waivers, wc.Connector, wc.SHA, treeTests, wc.Now)
+	ev := EvaluateWaivers(wc.Waivers, wc.Connector, wc.SHA, wc.SDKVersion, treeTests, wc.Now)
 	c.WaiverNotes = ev.Notes
 	u := partitionNonPass(treeTests, ev.Applied)
 	failureWaived := len(u.waivedFails) > 0
@@ -215,6 +217,9 @@ func ClassifyWithWaivers(evs []Event, exit Exit, run *regexp.Regexp, wc WaiverCo
 		c.Outcome, c.Reason = OutcomeFail, fmt.Sprintf("event stream and exit status disagree: %s ended %s with exit status 0", bad[0], final[bad[0]])
 	case len(u.skips) > 0:
 		c.Outcome, c.Reason = OutcomeSkipped, fmt.Sprintf("%d acceptance test(s) skipped without a waiver, first %s; a skip is not a pass", len(u.skips), u.skips[0])
+		if len(ev.Notes) > 0 {
+			c.Reason += "; waiver refused: " + ev.Notes[0]
+		}
 	default:
 		for _, t := range tops {
 			// A top-level fail is acceptable only as the propagation of waived

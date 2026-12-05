@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"sort"
@@ -85,9 +87,11 @@ func Sweep(ctx context.Context, snap Snapshot, logf func(string, ...any)) (Sweep
 		if err != nil {
 			return out, err
 		}
-		lastP = selectVictims(procs, had, os.Getpid())
+		lastP = selectVictims(procs, had, os.Getpid(), procHasNoExe)
 		for _, pid := range lastP {
-			killPID(ctx, pid)
+			if err := killPID(ctx, pid); err != nil {
+				logf("kill -9 %d failed: %v", pid, err)
+			}
 		}
 		cs, err := listContainers(ctx)
 		if err != nil {
@@ -114,13 +118,20 @@ func Sweep(ctx context.Context, snap Snapshot, logf func(string, ...any)) (Sweep
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
+	logSurvivors(ctx, lastP, logf)
 	return out, fmt.Errorf("sweep did not converge: %d processes and %d containers still appearing (pids %v)", len(lastP), len(lastC), lastP)
 }
 
 // selectVictims returns the pids that did not exist before the test, are not
-// the sweep or one of its ancestors, are not zombies, and are not part of the
-// container runtime's own tree.
-func selectVictims(procs []procInfo, had map[int]bool, self int) []int {
+// the sweep or one of its ancestors, are not zombies, are not kernel threads,
+// and are not part of the container runtime's own tree.
+//
+// Kernel threads (pid 2, kthreadd, and its descendants, such as the kworkers a
+// Docker teardown spawns) ignore SIGKILL and kill returns 0, so they reappear
+// as victims every round and the sweep never converges. A process with no
+// executable (noExe reports /proc/<pid>/exe missing) is a kernel thread too.
+// noExe may be nil.
+func selectVictims(procs []procInfo, had map[int]bool, self int, noExe func(pid int) bool) []int {
 	byPID := map[int]procInfo{}
 	for _, p := range procs {
 		byPID[p.pid] = p
@@ -152,6 +163,9 @@ func selectVictims(procs []procInfo, had map[int]bool, self int) []int {
 		if had[p.pid] || protected[p.pid] || strings.HasPrefix(p.stat, "Z") || inRuntime(p.pid) {
 			continue
 		}
+		if p.pid == 2 || isDescendant(byPID, p.pid, 2) || (noExe != nil && noExe(p.pid)) {
+			continue
+		}
 		// The ps and docker children of this very sweep are descendants of self.
 		if isDescendant(byPID, p.pid, self) {
 			continue
@@ -176,11 +190,54 @@ func isDescendant(byPID map[int]procInfo, pid, anc int) bool {
 	return false
 }
 
-func killPID(ctx context.Context, pid int) {
+// killPID sends SIGKILL. A process that already exited (ESRCH) is not an error.
+func killPID(ctx context.Context, pid int) error {
 	err := syscall.Kill(pid, syscall.SIGKILL)
 	if err == syscall.EPERM {
 		// A process the test started as root through sudo.
-		_ = exec.CommandContext(ctx, "sudo", "-n", "kill", "-9", strconv.Itoa(pid)).Run()
+		return exec.CommandContext(ctx, "sudo", "-n", "kill", "-9", strconv.Itoa(pid)).Run()
+	}
+	if err == syscall.ESRCH {
+		return nil
+	}
+	return err
+}
+
+// procHasNoExe reports a Linux kernel thread: /proc/<pid>/exe does not exist.
+// Permission errors (another user's process) and a missing /proc (not Linux)
+// answer false, so those processes stay candidates.
+func procHasNoExe(pid int) bool {
+	if _, err := os.Stat("/proc/self"); err != nil {
+		return false
+	}
+	_, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// logSurvivors says what the processes that outlived every round are, so a
+// failed sweep can be diagnosed from the log.
+func logSurvivors(ctx context.Context, pids []int, logf func(string, ...any)) {
+	procs, err := listProcs(ctx)
+	if err != nil {
+		logf("survivors: cannot list processes: %v", err)
+		return
+	}
+	byPID := map[int]procInfo{}
+	for _, p := range procs {
+		byPID[p.pid] = p
+	}
+	for _, pid := range pids {
+		p, ok := byPID[pid]
+		if !ok {
+			logf("survivor pid=%d is gone now", pid)
+			continue
+		}
+		cmdline, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		cl := strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))
+		if len(cl) > 300 {
+			cl = cl[:300]
+		}
+		logf("survivor pid=%d ppid=%d state=%s comm=%s cmdline=%q", p.pid, p.ppid, p.stat, p.comm, cl)
 	}
 }
 

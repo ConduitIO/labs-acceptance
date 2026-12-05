@@ -134,7 +134,7 @@ publishability: `publishable` stays `false` and the blockers stay.
 ```yaml
 - connector: conduitio-labs/conduit-connector-example   # a manifest repo
   sha: 0123456789abcdef0123456789abcdef01234567         # 40-hex, must equal the manifest pin
-  test: TestAcceptance/TestSource_Configure_Success     # exact name as reported, subtests only
+  test: TestAcceptance/TestSource_Configure_Success     # exact name as reported; last segment must be a waivable SDK test
   reason: Why the test is skipped or fails.
   issue: https://github.com/conduitio-labs/conduit-connector-example/issues/1
   expires: 2027-02-01                                    # at most 90 days after the entry's commit date
@@ -144,7 +144,7 @@ publishability: `publishable` stays `false` and the blockers stay.
   match `manifest.yaml`, and the 90-day cap. The cap is measured from the commit date of the entry (`git blame`
   over its lines), so editing an entry restarts the clock and goes through review again. CI needs full history for this.
 - **Fail closed.** A waiver applies only when connector, SHA and test all match exactly, it has not expired, and the
-  test is not on the denylist. An expired waiver, a SHA mismatch, or a waiver for a test that did not run leaves the
+  test is one of the cited waivable tests of the connector's SDK version (see "Which tests can be waived"). An expired waiver, a SHA mismatch, or a waiver for a test that did not run leaves the
   test counting as it did before. Waivers that do not apply are reported in the job summary and as annotations; they
   do not fail CI.
 - **Result.** `pass-waived (N)` is a different outcome from `pass`. `result.json` and `matrix.json` list each waived
@@ -153,15 +153,21 @@ publishability: `publishable` stays `false` and the blockers stay.
   never waived.
 - **Review.** `CODEOWNERS` makes `waivers.yaml`, `manifest.yaml` and `.github/` need the owner's review.
 
-### Never waivable
+### Which tests can be waived
 
-`internal/labsaccept/denylist.go` lists the SDK acceptance tests that guard data integrity: acknowledgement
-correctness, positions and restart/resume, ordering and unique positions, no loss, and teardown of an opened
-connector. The list is built from `conduit-connector-sdk` `v0.12.0` (`acceptance_testing.go`, commit
-`ac960937b97a7b0015ab3d1b7fe5c3c1518aec80`), every one of its 14 tests considered, and each entry carries its line
-citations. The linter rejects a waiver for any of them, and the classifier ignores one that gets past the linter. The
-runner takes the SDK version from each connector's own `go.mod`, so a name-pattern backstop covers tests an other
-version may add; the backstop has no citation and errs towards refusing a waiver.
+`internal/labsaccept/denylist.go` holds `SDKSuites`, keyed by the `conduit-connector-sdk` version in the
+connector's `go.mod` at its pinned SHA. Each entry is read from `acceptance_testing.go` at a tag, cites the commit,
+and gives file and line for every test: 8 waivable ones (specification, parameters, Configure) and 5 that guard data
+integrity and can never be waived (acknowledgement, positions and resume, unique positions, no loss, teardown of an
+opened connector). The dispatcher `Test` is neither; it runs the others. Cited today: `v0.12.0`
+(`ac960937b97a7b0015ab3d1b7fe5c3c1518aec80`) and `v0.14.1` (`8acb9a87bf645dfba79518b9172a12cfc063dea5`).
+
+It is an allowlist. The final `/` segment of a waiver's test must equal, exactly and case-sensitively, one of the
+waivable names. A wrapper node such as `TestAcceptance/cdc`, a prefix, a case variant, a regexp metacharacter or a
+subtest of an SDK test is refused. A connector whose SDK version has no cited entry has every waiver refused, with
+that reason in the result; supporting a new SDK version means reading its suite and adding a cited entry. The linter
+reads the version from `go.mod` at the pinned SHA (raw.githubusercontent.com, so lint needs network when there are
+waivers), the classifier from the run's checkout, and `aggregate` from the result; each applies the same rule on its own.
 
 ## Not done yet
 

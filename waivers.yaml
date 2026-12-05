@@ -2,7 +2,8 @@
 #
 # Each entry: connector (manifest repo), sha (the manifest pin), test (exact subtest name),
 # reason, issue (GitHub issue URL), expires (YYYY-MM-DD, at most 90 days after the entry's
-# commit date). Tests that guard data integrity can never be waived: see
+# commit date). Only the cited waivable tests of the connector's SDK version can be waived, and
+# a connector on an SDK version with no cited list can have no waiver: see
 # internal/labsaccept/denylist.go.
 #
 # No waivers yet. conduit-connector-nats-pubsub skips three tests and all three are on the

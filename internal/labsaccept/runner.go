@@ -178,7 +178,7 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 	var last Classification
 	for i := 1; i <= o.Runs; i++ {
 		o.Logf("run %d/%d", i, o.Runs)
-		rec, c := execute(ctx, bin, pkgDir, runHome, runTmp, work, e, runRe, WaiverContext{Connector: e.Repo, SHA: e.Commit, Waivers: o.Waivers, Now: o.Now()})
+		rec, c := execute(ctx, bin, pkgDir, runHome, runTmp, work, e, runRe, WaiverContext{Connector: e.Repo, SHA: e.Commit, SDKVersion: res.SDKVersion, Waivers: o.Waivers, Now: o.Now()})
 		res.Runs = append(res.Runs, rec)
 		last = c
 		if c.Outcome != OutcomePass && c.Outcome != OutcomePassWaived {

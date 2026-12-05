@@ -77,7 +77,7 @@ func cmdLintWaivers(args []string) error {
 	if err != nil {
 		return err
 	}
-	ws, err := labsaccept.LoadWaivers(*waivers, m)
+	ws, err := labsaccept.LoadWaivers(*waivers, m, labsaccept.GoModSDKResolver)
 	if err != nil {
 		return err
 	}
@@ -98,7 +98,7 @@ func loadWaiversFlag(path string, m labsaccept.Manifest) (labsaccept.Waivers, er
 	if path == "" {
 		return nil, nil
 	}
-	return labsaccept.LoadWaivers(path, m)
+	return labsaccept.LoadWaivers(path, m, labsaccept.GoModSDKResolver)
 }
 
 // cmdPlan prints the GitHub Actions matrix for entries the runner executes itself.

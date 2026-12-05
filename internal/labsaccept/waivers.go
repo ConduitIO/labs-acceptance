@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -27,6 +28,32 @@ var (
 	waiverIssueRe = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/issues/[0-9]{1,9}$`)
 )
 
+// SDKVersionResolver returns the conduit-connector-sdk version in the go.mod of
+// a connector at a commit, or "none" when it requires none.
+type SDKVersionResolver func(connector, sha string) (string, error)
+
+// GoModSDKResolver reads go.mod at the pinned SHA from raw.githubusercontent.com.
+// A commit SHA is immutable, so the answer cannot move under the lint.
+func GoModSDKResolver(connector, sha string) (string, error) {
+	if !repoRe.MatchString(connector) || !commitRe.MatchString(sha) {
+		return "", errors.New("not a manifest repo and a 40-hex commit")
+	}
+	c := http.Client{Timeout: 30 * time.Second}
+	resp, err := c.Get("https://raw.githubusercontent.com/" + connector + "/" + sha + "/go.mod")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("go.mod: HTTP %d", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	return modVersion(b, "github.com/conduitio/conduit-connector-sdk"), nil
+}
+
 // Waiver excuses one skipped or failing acceptance test of one connector at one
 // pinned commit, until a date. A waiver is review evidence, not a pass: the
 // connector's outcome becomes pass-waived, never pass.
@@ -36,7 +63,8 @@ type Waiver struct {
 	// SHA is the 40-hex commit and must equal the manifest pin.
 	SHA string `yaml:"sha"`
 	// Test is the exact test name as the runner reports it, for example
-	// "TestAcceptance/TestSource_Configure_Success". Subtests only.
+	// "TestAcceptance/TestSource_Configure_Success". Its final segment must be one
+	// of the cited waivable SDK tests for the connector's SDK version.
 	Test string `yaml:"test"`
 	// Reason says why the test is skipped or fails.
 	Reason string `yaml:"reason"`
@@ -78,7 +106,12 @@ type Waivers []Waiver
 // ParseWaivers strictly decodes waivers.yaml: unknown fields are an error, and
 // every field is validated. It does not check dates against git; LintWaivers
 // does. Pass a nil manifest to skip the cross-check against the manifest pins.
-func ParseWaivers(r io.Reader, m Manifest) (Waivers, error) {
+//
+// resolve gives the conduit-connector-sdk version a connector's go.mod requires
+// at a pinned SHA (see GoModSDKResolver). Waivable tests are listed per SDK
+// version, so a waiver whose version cannot be read, or has no cited list, is a
+// lint error. A nil resolve refuses every waiver.
+func ParseWaivers(r io.Reader, m Manifest, resolve SDKVersionResolver) (Waivers, error) {
 	data, err := io.ReadAll(io.LimitReader(r, 1<<20))
 	if err != nil {
 		return nil, err
@@ -106,8 +139,23 @@ func ParseWaivers(r io.Reader, m Manifest) (Waivers, error) {
 	}
 	var probs []string
 	seen := map[string]bool{}
+	sdkCache := map[string]string{}
 	for i, w := range ws {
-		for _, s := range w.lint(m) {
+		sdk, sdkErr := "", error(nil)
+		switch {
+		case resolve == nil:
+			sdkErr = errors.New("no way to read the connector's SDK version")
+		case !repoRe.MatchString(w.Connector) || !commitRe.MatchString(w.SHA):
+			// reported by lint below
+		default:
+			k := w.Connector + "@" + w.SHA
+			if v, ok := sdkCache[k]; ok {
+				sdk = v
+			} else if sdk, sdkErr = resolve(w.Connector, w.SHA); sdkErr == nil {
+				sdkCache[k] = sdk
+			}
+		}
+		for _, s := range w.lint(m, sdk, sdkErr) {
 			probs = append(probs, fmt.Sprintf("waiver %d (%s %s): %s", i, w.Connector, w.Test, s))
 		}
 		k := w.Connector + "\x00" + w.SHA + "\x00" + w.Test
@@ -124,16 +172,16 @@ func ParseWaivers(r io.Reader, m Manifest) (Waivers, error) {
 
 // LoadWaivers reads and validates the waivers file. A missing file is an error:
 // a caller that wants no waivers passes no path.
-func LoadWaivers(path string, m Manifest) (Waivers, error) {
+func LoadWaivers(path string, m Manifest, resolve SDKVersionResolver) (Waivers, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return ParseWaivers(f, m)
+	return ParseWaivers(f, m, resolve)
 }
 
-func (w Waiver) lint(m Manifest) []string {
+func (w Waiver) lint(m Manifest, sdk string, sdkErr error) []string {
 	var p []string
 	if !repoRe.MatchString(w.Connector) {
 		p = append(p, fmt.Sprintf("connector %q must match conduitio-labs/conduit-connector-<name>", w.Connector))
@@ -153,8 +201,13 @@ func (w Waiver) lint(m Manifest) []string {
 	} else if !strings.Contains(w.Test, "/") {
 		p = append(p, fmt.Sprintf("test %q is a top-level test; waivers cover subtests only", w.Test))
 	}
-	if deny, why := Denylisted(w.Test); deny {
-		p = append(p, fmt.Sprintf("test %q can never be waived: %s", w.Test, why))
+	switch {
+	case sdkErr != nil:
+		p = append(p, fmt.Sprintf("cannot read the connector's SDK version at %s: %v", short(w.SHA), sdkErr))
+	case repoRe.MatchString(w.Connector) && commitRe.MatchString(w.SHA):
+		if ok, why := CheckWaivable(sdk, w.Test); !ok {
+			p = append(p, fmt.Sprintf("test %q cannot be waived: %s", w.Test, why))
+		}
 	}
 	if strings.TrimSpace(w.Reason) == "" || len(w.Reason) > MaxString {
 		p = append(p, fmt.Sprintf("reason must be 1 to %d bytes", MaxString))
@@ -292,14 +345,16 @@ type WaiverEval struct {
 
 // EvaluateWaivers decides which of a connector's waivers apply to a run.
 //
-// Fail closed: a waiver applies only when connector, SHA and test all match
-// exactly, it has not expired, the test is not on the integrity denylist, and
-// the test ran and ended in skip or fail. A test that crashed (incomplete) is
+// sdkVersion is the connector's conduit-connector-sdk version from its go.mod at
+// sha. Fail closed: a waiver applies only when connector, SHA and test all match
+// exactly, it has not expired, the test is one of the cited waivable tests of
+// that SDK version (CheckWaivable; an SDK version with no cited list refuses
+// every waiver), and the test ran and ended in skip or fail. A test that crashed (incomplete) is
 // never waivable. Every other waiver of the connector produces a note.
 //
-// The denylist is checked here as well as in the linter, so a waiver that slips
+// The allowlist is checked here as well as in the linter, so a waiver that slips
 // past lint (an unlinted file, a renamed SDK test) is still ignored.
-func EvaluateWaivers(ws Waivers, connector, sha string, tests []TestResult, now time.Time) WaiverEval {
+func EvaluateWaivers(ws Waivers, connector, sha, sdkVersion string, tests []TestResult, now time.Time) WaiverEval {
 	final := map[string]string{}
 	for _, t := range tests {
 		final[t.Name] = t.Result
@@ -311,11 +366,11 @@ func EvaluateWaivers(ws Waivers, connector, sha string, tests []TestResult, now 
 		}
 		res, ran := final[w.Test]
 		switch {
-		case isDenied(w.Test):
-			_, why := Denylisted(w.Test)
-			ev.Notes = append(ev.Notes, fmt.Sprintf("%s: waiver ignored, never waivable (%s)", w.Test, why))
 		case !strings.Contains(w.Test, "/"):
 			ev.Notes = append(ev.Notes, fmt.Sprintf("%s: waiver ignored, waivers cover subtests only", w.Test))
+		case !waivableOK(sdkVersion, w.Test):
+			_, why := CheckWaivable(sdkVersion, w.Test)
+			ev.Notes = append(ev.Notes, fmt.Sprintf("%s: waiver ignored, never waivable (%s)", w.Test, why))
 		case w.SHA != sha:
 			ev.Notes = append(ev.Notes, fmt.Sprintf("%s: waiver ignored, it is for commit %s and this run is at %s", w.Test, short(w.SHA), short(sha)))
 		case w.Expired(now):
@@ -335,7 +390,7 @@ func EvaluateWaivers(ws Waivers, connector, sha string, tests []TestResult, now 
 	return ev
 }
 
-func isDenied(test string) bool { d, _ := Denylisted(test); return d }
+func waivableOK(sdk, test string) bool { ok, _ := CheckWaivable(sdk, test); return ok }
 
 func short(s string) string {
 	if len(s) > 12 {

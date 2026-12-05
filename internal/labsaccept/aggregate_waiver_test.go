@@ -132,6 +132,26 @@ func TestAggregateWaivers(t *testing.T) {
 			t.Fatalf("a denylisted waiver produced %s", row.Outcome)
 		}
 	})
+	t.Run("wrapper node waiver is not pass-waived", func(t *testing.T) {
+		r := waivedResult()
+		r.Tests = []TestResult{{Name: "TestAcceptance", Result: "pass"}, {Name: subPass, Result: "pass"}, {Name: "TestAcceptance/cdc", Result: "skip"}}
+		r.Skips = []string{"TestAcceptance/cdc"}
+		r.Waived[0].Test = "TestAcceptance/cdc"
+		_, row := aggregateOne(t, r, waiverFor("TestAcceptance/cdc", nil), wNow)
+		if row.Outcome == OutcomePassWaived || row.Outcome == OutcomePass {
+			t.Fatalf("a wrapper-node waiver produced %s", row.Outcome)
+		}
+	})
+	t.Run("sdk version with no cited list is not pass-waived", func(t *testing.T) {
+		for _, sdk := range []string{"v0.13.0", "none"} {
+			r := waivedResult()
+			r.SDKVersion = sdk
+			_, row := aggregateOne(t, r, good, wNow)
+			if row.Outcome == OutcomePassWaived || row.Outcome == OutcomePass {
+				t.Fatalf("sdk %s: produced %s", sdk, row.Outcome)
+			}
+		}
+	})
 	t.Run("a second skip no waiver covers", func(t *testing.T) {
 		r := waivedResult()
 		r.Tests = append(r.Tests, TestResult{Name: "TestAcceptance/TestSource_Other", Result: "skip"})
@@ -168,7 +188,7 @@ func TestAggregateWaivers(t *testing.T) {
 func TestRunFixtureWithWaiver(t *testing.T) {
 	base, heads := fixtureRepos(t)
 	e := Entry{Repo: "conduitio-labs/conduit-connector-skip", Commit: heads["skip"], Suite: SuiteV1, System: SystemReal, Services: ServicesNone}
-	test := "TestAcceptance/TestSource_Read"
+	test := "TestAcceptance/TestSource_Configure_Success"
 	ws := Waivers{{Connector: e.Repo, SHA: e.Commit, Test: test, Reason: "needs credentials", Issue: wIss, Expires: "2027-01-31"}}
 	run := func(ws Waivers, now time.Time) Result {
 		res, err := RunEntry(context.Background(), e, RunOptions{BaseURL: base, AllowFileProtocol: true, Waivers: ws, Now: func() time.Time { return now },

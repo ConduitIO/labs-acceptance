@@ -181,7 +181,7 @@ func TestSelectVictims(t *testing.T) {
 		{700, 300, "R", "ps"},                  // sweep's own child
 	}
 	had := map[int]bool{1: true, 100: true}
-	got := selectVictims(procs, had, 300)
+	got := selectVictims(procs, had, 300, nil)
 	if want := []int{400, 401}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("victims %v, want %v", got, want)
 	}
@@ -191,5 +191,31 @@ func TestParsePS(t *testing.T) {
 	got := parsePS([]byte("  1     0 Ss   systemd\n 22     1 S+   sleep\nbad line\n"))
 	if len(got) != 2 || got[1].pid != 22 || got[1].ppid != 1 || got[1].comm != "sleep" {
 		t.Fatalf("parsePS: %+v", got)
+	}
+}
+
+// Kernel threads ignore SIGKILL: the same three pids came back as victims in all
+// six rounds of run 47459965390 and the sweep never converged. They are children
+// of kthreadd (pid 2), or have no /proc/<pid>/exe; neither is a victim.
+func TestSelectVictimsSkipsKernelThreads(t *testing.T) {
+	procs := []procInfo{
+		{1, 0, "Ss", "init"},
+		{2, 0, "S", "kthreadd"},
+		{200, 1, "S", "bash"},
+		{300, 200, "Sl", "labsaccept"}, // self
+		{6414, 2, "I", "kworker/1:2"},  // child of kthreadd
+		{6415, 6414, "I", "kworker-child"},
+		{9665, 1, "S", "kswapd-ish"}, // reparented, no exe
+		{400, 1, "S", "sleep"},       // a real stranger
+	}
+	had := map[int]bool{1: true}
+	noExe := func(pid int) bool { return pid == 9665 }
+	got := selectVictims(procs, had, 300, noExe)
+	if want := []int{400}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("victims %v, want %v", got, want)
+	}
+	// Without the exe check the reparented thread is a victim; descendants of pid 2 never are.
+	if all := selectVictims(procs, had, 300, nil); !reflect.DeepEqual(all, []int{400, 9665}) {
+		t.Fatalf("without the exe check: %v", all)
 	}
 }

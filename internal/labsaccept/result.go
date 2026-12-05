@@ -235,8 +235,8 @@ func (r Result) Validate(requireCIURL bool) error {
 			add("waived test %s does not appear in tests as a %s", Sanitize(w.Test), Sanitize(w.Result))
 			break
 		}
-		if deny, _ := Denylisted(w.Test); deny {
-			add("waived test %s is on the never-waivable list", Sanitize(w.Test))
+		if ok, _ := CheckWaivable(r.SDKVersion, w.Test); !ok {
+			add("waived test %s is not waivable for SDK %s", Sanitize(w.Test), Sanitize(r.SDKVersion))
 			break
 		}
 	}

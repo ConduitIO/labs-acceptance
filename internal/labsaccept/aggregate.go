@@ -187,7 +187,7 @@ func AggregateRunWaivers(m Manifest, manifestBytes []byte, ws Waivers, resultsDi
 				if res.Outcome == OutcomePassWaived {
 					row.Outcome, row.Reason, row.Waived = verifyPassWaived(res, e, ws, now)
 				}
-				row.WaiverNotes = EvaluateWaivers(ws, e.Repo, e.Commit, res.Tests, now).Notes
+				row.WaiverNotes = EvaluateWaivers(ws, e.Repo, e.Commit, res.SDKVersion, res.Tests, now).Notes
 			}
 		} else if why, ok := bad[ArtifactPrefix+e.Name()]; ok {
 			row.Outcome, row.Reason = OutcomeFail, "result rejected by schema validation: "+why
@@ -195,7 +195,7 @@ func AggregateRunWaivers(m Manifest, manifestBytes []byte, ws Waivers, resultsDi
 			row.Outcome, row.Reason = OutcomeInfraFail, "no result was produced for this entry (job crashed, was cancelled or never started)"
 		}
 		if row.Result == nil && len(row.WaiverNotes) == 0 {
-			row.WaiverNotes = EvaluateWaivers(ws, e.Repo, e.Commit, nil, now).Notes
+			row.WaiverNotes = EvaluateWaivers(ws, e.Repo, e.Commit, "", nil, now).Notes
 		}
 		if row.WaiverNotes == nil {
 			row.WaiverNotes = []string{}
@@ -231,7 +231,7 @@ func verifyPassWaived(res Result, e Entry, ws Waivers, now time.Time) (Outcome, 
 			tree = append(tree, t)
 		}
 	}
-	ev := EvaluateWaivers(ws, e.Repo, e.Commit, tree, now)
+	ev := EvaluateWaivers(ws, e.Repo, e.Commit, res.SDKVersion, tree, now)
 	u := partitionNonPass(tree, ev.Applied)
 	switch {
 	case len(u.fails)+len(u.incomplete) > 0:

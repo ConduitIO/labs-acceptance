@@ -19,6 +19,11 @@ const (
 
 var wSHA = strings.Repeat("a", 40)
 
+// sdkIs resolves every connector to one SDK version, as its go.mod would.
+func sdkIs(v string) SDKVersionResolver {
+	return func(string, string) (string, error) { return v, nil }
+}
+
 func wManifest(t *testing.T) Manifest {
 	t.Helper()
 	m, err := ParseManifest(strings.NewReader("- {repo: " + wRepo + ", commit: " + wSHA + ", suite: v1, system: real, services: none}\n"))
@@ -53,10 +58,10 @@ func wYAML(mut func(map[string]string)) string {
 
 func TestParseWaiversSchema(t *testing.T) {
 	m := wManifest(t)
-	if ws, err := ParseWaivers(strings.NewReader(wYAML(nil)), m); err != nil || len(ws) != 1 || ws[0].Line != 1 {
+	if ws, err := ParseWaivers(strings.NewReader(wYAML(nil)), m, sdkIs("v0.14.1")); err != nil || len(ws) != 1 || ws[0].Line != 1 {
 		t.Fatalf("good waiver: %v %v", ws, err)
 	}
-	if ws, err := ParseWaivers(strings.NewReader("[]\n"), m); err != nil || len(ws) != 0 {
+	if ws, err := ParseWaivers(strings.NewReader("[]\n"), m, sdkIs("v0.14.1")); err != nil || len(ws) != 0 {
 		t.Fatalf("empty list: %v %v", ws, err)
 	}
 	bad := map[string]func(map[string]string){
@@ -74,18 +79,18 @@ func TestParseWaiversSchema(t *testing.T) {
 	}
 	for name, mut := range bad {
 		t.Run(name, func(t *testing.T) {
-			if _, err := ParseWaivers(strings.NewReader(wYAML(mut)), m); err == nil {
+			if _, err := ParseWaivers(strings.NewReader(wYAML(mut)), m, sdkIs("v0.14.1")); err == nil {
 				t.Fatal("accepted")
 			}
 		})
 	}
-	if _, err := ParseWaivers(strings.NewReader(wYAML(nil)+wYAML(nil)), m); err == nil {
+	if _, err := ParseWaivers(strings.NewReader(wYAML(nil)+wYAML(nil)), m, sdkIs("v0.14.1")); err == nil {
 		t.Error("accepted a duplicate waiver")
 	}
 }
 
 func TestCheckWaiverDates(t *testing.T) {
-	ws, err := ParseWaivers(strings.NewReader(wYAML(func(f map[string]string) { f["expires"] = "2027-03-01" })), wManifest(t))
+	ws, err := ParseWaivers(strings.NewReader(wYAML(func(f map[string]string) { f["expires"] = "2027-03-01" })), wManifest(t), sdkIs("v0.14.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +144,7 @@ func TestWaiverCommitDatesFromGit(t *testing.T) {
 	if err := os.Chdir(dir); err != nil {
 		t.Fatal(err)
 	}
-	ws, err := ParseWaivers(strings.NewReader(string(mustRead(t, file))), nil)
+	ws, err := ParseWaivers(strings.NewReader(string(mustRead(t, file))), nil, sdkIs("v0.14.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,16 +196,19 @@ func TestEvaluateWaivers(t *testing.T) {
 		{"expired", mk(func(w *Waiver) { w.Expires = "2026-12-03" }), wSHA, skipTests, false, "expired"},
 		{"last day still applies", mk(func(w *Waiver) { w.Expires = "2026-12-04" }), wSHA, skipTests, true, ""},
 		{"sha mismatch", mk(nil), strings.Repeat("b", 40), skipTests, false, "commit"},
-		{"different test", mk(func(w *Waiver) { w.Test = "TestAcceptance/TestSource_Other" }), wSHA, skipTests, false, "did not run"},
+		{"different test", mk(func(w *Waiver) { w.Test = "TestAcceptance/TestSource_Configure_RequiredParams" }), wSHA, skipTests, false, "did not run"},
 		{"test did not run", mk(nil), wSHA, nil, false, "did not run"},
 		{"test passed", mk(nil), wSHA, []TestResult{{Name: wTest, Result: "pass"}}, false, "passed"},
 		{"crash is never waivable", mk(nil), wSHA, []TestResult{{Name: wTest, Result: "incomplete"}}, false, "crash"},
 		{"denylisted", mk(func(w *Waiver) { w.Test = "TestAcceptance/TestSource_Read_Success" }), wSHA, []TestResult{{Name: "TestAcceptance/TestSource_Read_Success", Result: "skip"}}, false, "never waivable"},
+		{"wrapper node", mk(func(w *Waiver) { w.Test = "TestAcceptance/cdc" }), wSHA, []TestResult{{Name: "TestAcceptance/cdc", Result: "skip"}}, false, "not one of the"},
+		{"prefix of a waivable name", mk(func(w *Waiver) { w.Test = "TestAcceptance/TestSource_Configure" }), wSHA, []TestResult{{Name: "TestAcceptance/TestSource_Configure", Result: "skip"}}, false, "not one of the"},
+		{"case variant", mk(func(w *Waiver) { w.Test = "TestAcceptance/testsource_configure_success" }), wSHA, []TestResult{{Name: "TestAcceptance/testsource_configure_success", Result: "skip"}}, false, "not one of the"},
 		{"another connector's waiver is not reported", mk(func(w *Waiver) { w.Connector = "conduitio-labs/conduit-connector-zz" }), wSHA, skipTests, false, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ev := EvaluateWaivers(tc.ws, wRepo, tc.sha, tc.tests, now)
+			ev := EvaluateWaivers(tc.ws, wRepo, tc.sha, "v0.14.1", tc.tests, now)
 			if _, ok := ev.Applied[firstTest(tc.ws)]; ok != tc.apply {
 				t.Fatalf("applied=%v, want %v (notes %v)", ok, tc.apply, ev.Notes)
 			}
@@ -217,11 +225,57 @@ func TestEvaluateWaivers(t *testing.T) {
 
 func firstTest(ws Waivers) string { return ws[0].Test }
 
+// A waiver is refused, by the evaluator, for every SDK version without a cited list.
+func TestEvaluateWaiversUnknownSDK(t *testing.T) {
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	ws := Waivers{{Connector: wRepo, SHA: wSHA, Test: wTest, Reason: "r", Issue: wIss, Expires: "2027-01-31"}}
+	for _, sdk := range []string{"v0.13.0", "v0.99.0", "none", ""} {
+		ev := EvaluateWaivers(ws, wRepo, wSHA, sdk, []TestResult{{Name: wTest, Result: "skip"}}, now)
+		if len(ev.Applied) != 0 || len(ev.Notes) != 1 || !strings.Contains(ev.Notes[0], "no cited acceptance-suite list") {
+			t.Errorf("sdk %q: applied %v notes %v", sdk, ev.Applied, ev.Notes)
+		}
+	}
+}
+
+// Lint refuses a waiver whose SDK version has no cited list, whose go.mod
+// cannot be read, or when nothing can read it; and a wrapper node.
+func TestParseWaiversSDKVersionLint(t *testing.T) {
+	m := wManifest(t)
+	bad := map[string]struct {
+		yaml    string
+		resolve SDKVersionResolver
+		want    string
+	}{
+		"uncited sdk":    {wYAML(nil), sdkIs("v0.13.0"), "no cited acceptance-suite list"},
+		"sdk none":       {wYAML(nil), sdkIs("none"), "no cited acceptance-suite list"},
+		"unreadable":     {wYAML(nil), func(string, string) (string, error) { return "", os.ErrNotExist }, "cannot read the connector's SDK version"},
+		"no resolver":    {wYAML(nil), nil, "cannot read the connector's SDK version"},
+		"wrapper node":   {wYAML(func(f map[string]string) { f["test"] = "TestAcceptance/cdc" }), sdkIs("v0.14.1"), "not one of the"},
+		"prefix":         {wYAML(func(f map[string]string) { f["test"] = "TestAcceptance/TestSource_Configure" }), sdkIs("v0.12.0"), "not one of the"},
+		"case variant":   {wYAML(func(f map[string]string) { f["test"] = "TestAcceptance/testsource_configure_success" }), sdkIs("v0.14.1"), "not one of the"},
+		"denied (v0.12)": {wYAML(func(f map[string]string) { f["test"] = "TestAcceptance/TestSource_Read_Success" }), sdkIs("v0.12.0"), "never waivable"},
+		"denied (v0.14)": {wYAML(func(f map[string]string) { f["test"] = "TestAcceptance/TestSource_Open_ResumeAtPositionCDC" }), sdkIs("v0.14.1"), "never waivable"},
+	}
+	for name, tc := range bad {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseWaivers(strings.NewReader(tc.yaml), m, tc.resolve)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v, want one containing %q", err, tc.want)
+			}
+		})
+	}
+	for _, v := range []string{"v0.12.0", "v0.14.1"} {
+		if _, err := ParseWaivers(strings.NewReader(wYAML(nil)), m, sdkIs(v)); err != nil {
+			t.Errorf("sdk %s: %v", v, err)
+		}
+	}
+}
+
 // TestClassifyWaiversProperty: whatever waivers are offered, waivers never turn
 // a run that Classify rejects into a pass, a waived outcome needs exit 0 or 1,
 // and a pass-waived run has no uncovered skip.
 func TestClassifyWaiversProperty(t *testing.T) {
-	names := []string{"TestAcceptance", "TestAcceptance/TestSource_Configure_Success", "TestAcceptance/TestDestination_Configure_Success", "TestAcceptance/TestSource_Read_Success", "TestOther"}
+	names := []string{"TestAcceptance/cdc", "TestAcceptance", "TestAcceptance/TestSource_Configure_Success", "TestAcceptance/TestDestination_Configure_Success", "TestAcceptance/TestSource_Read_Success", "TestOther"}
 	actions := []string{"run", "pass", "fail", "skip"}
 	eventGen := rapid.Custom(func(t *rapid.T) Event {
 		return Event{Action: rapid.SampledFrom(actions).Draw(t, "action"), Package: "p", Test: rapid.SampledFrom(names).Draw(t, "test")}
@@ -235,7 +289,7 @@ func TestClassifyWaiversProperty(t *testing.T) {
 		exit := Exit{Code: rapid.SampledFrom([]int{0, 0, 1, 2}).Draw(t, "code")}
 		ws := Waivers(rapid.SliceOfN(waiverGen, 0, 4).Draw(t, "waivers"))
 		plain := Classify(evs, exit, acceptRe)
-		got := ClassifyWithWaivers(evs, exit, acceptRe, WaiverContext{Connector: wRepo, SHA: wSHA, Waivers: ws, Now: now})
+		got := ClassifyWithWaivers(evs, exit, acceptRe, WaiverContext{Connector: wRepo, SHA: wSHA, SDKVersion: "v0.14.1", Waivers: ws, Now: now})
 		if got.Outcome == OutcomePass && plain.Outcome != OutcomePass {
 			t.Fatalf("waivers produced a plain pass from %s", plain.Outcome)
 		}
@@ -250,8 +304,8 @@ func TestClassifyWaiversProperty(t *testing.T) {
 				t.Fatal("pass-waived without a waived test")
 			}
 			for _, w := range got.Waived {
-				if d, _ := Denylisted(w.Test); d {
-					t.Fatalf("denylisted test %s waived", w.Test)
+				if ok, _ := CheckWaivable("v0.14.1", w.Test); !ok {
+					t.Fatalf("unwaivable test %s waived", w.Test)
 				}
 			}
 		}
@@ -265,7 +319,7 @@ func TestRepoWaiversFileIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadWaivers("../../waivers.yaml", m); err != nil {
+	if _, err := LoadWaivers("../../waivers.yaml", m, sdkIs("v0.14.1")); err != nil {
 		t.Fatal(err)
 	}
 }
