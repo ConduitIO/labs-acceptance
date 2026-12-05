@@ -252,9 +252,16 @@ func (s SDKSuite) sideTests(prefix string) []string {
 
 // absent returns the tests and the exact skip of the side a one-sided
 // connector lacks: sides is the side it has (SidesSource or SidesDestination).
+// Any other value, the empty string included, is a caller bug and panics: an
+// undeclared or unknown sides value must never be read as "source", which is
+// what a default branch here would do. Callers check the declaration first
+// (see sideAbsent and claimedSideAbsent) and treat "no sides" as "nothing is absent".
 func (s SDKSuite) absent(sides string) ([]string, AbsentSkip) {
-	if sides == SidesSource {
+	switch sides {
+	case SidesSource:
 		return s.sideTests("TestDestination_"), s.AbsentDestination
+	case SidesDestination:
+		return s.sideTests("TestSource_"), s.AbsentSource
 	}
-	return s.sideTests("TestSource_"), s.AbsentSource
+	panic(fmt.Sprintf("labsaccept: absent called with sides %q, want %q or %q", sides, SidesSource, SidesDestination))
 }

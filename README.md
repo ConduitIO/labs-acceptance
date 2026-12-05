@@ -214,9 +214,13 @@ and cannot replay, so the SDK acceptance tests that need either are skipped, and
 list. A plain run would call it `skipped` forever, which says nothing about what it does pass. A manifest entry may
 therefore declare `delivery: at-most-once` (with `delivery_alternative`, the connector to use for at-least-once).
 
-**Label:** "Messages published while the pipeline is stopped, restarting or disconnected are lost. Records written by the
-destination are lost when no subscriber is connected, when the connection is down, and when the process crashes after
-Conduit acked them." The aggregate
+**Label**, from the delivery-semantics section of conduit-connector-nats-pubsub (#183). Source: "messages published while
+the pipeline is stopped, restarting or disconnected are lost; messages a slow consumer drops are lost; messages received
+but not yet read are discarded at stop; records not yet durably written downstream are lost at a crash." Destination:
+"records are lost when no subscriber is connected, when a slow subscriber is dropped by the server, when a cluster route,
+gateway or leafnode link fails, and when the server restarts before delivery, after Conduit acked them; any failed Write
+can duplicate records." An entry with `sides: source` carries only the source label and `sides: destination` only the
+destination label. The aggregate
 (`matrix.json` `delivery_note`, and the job summary) carries it with a pointer to the alternative, for nats-pubsub
 [conduit-connector-jetstream](https://github.com/ConduitIO/conduit-connector-jetstream) (at-least-once).
 

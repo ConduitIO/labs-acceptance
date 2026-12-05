@@ -193,9 +193,23 @@ func TestDestinationUnverified(t *testing.T) {
 		e := Entry{Delivery: DeliveryAtMostOnce, DeliveryAlternative: "https://github.com/ConduitIO/conduit-connector-jetstream",
 			DestinationVerification: DestinationUnverifiedNone, DestinationVerificationReason: unverifiedWhy}
 		n := DeliveryNote(e)
-		for _, w := range []string{AtMostOnceLabel, "no subscriber is connected", "the connection is down", "crashes after Conduit acked", "conduit-connector-jetstream", "Destination not verified: " + unverifiedWhy} {
+		for _, w := range []string{AtMostOnceLabel, AtMostOnceDestinationLabel, "slow subscriber", "leafnode", "server restarts before delivery", "can duplicate", "slow consumer", "not yet read", "conduit-connector-jetstream", "Destination not verified: " + unverifiedWhy} {
 			if !strings.Contains(n, w) {
 				t.Errorf("note lacks %q: %s", w, n)
+			}
+		}
+	})
+	t.Run("the label follows the sides the connector has", func(t *testing.T) {
+		base := Entry{Delivery: DeliveryAtMostOnce, DeliveryAlternative: "https://github.com/ConduitIO/conduit-connector-jetstream"}
+		for _, tc := range []struct {
+			sides            string
+			wantSrc, wantDst bool
+		}{{"", true, true}, {SidesSource, true, false}, {SidesDestination, false, true}} {
+			e := base
+			e.Sides = tc.sides
+			n := DeliveryNote(e)
+			if strings.Contains(n, AtMostOnceLabel) != tc.wantSrc || strings.Contains(n, AtMostOnceDestinationLabel) != tc.wantDst {
+				t.Errorf("sides %q: %s", tc.sides, n)
 			}
 		}
 	})

@@ -90,7 +90,14 @@ type Result struct {
 // Sanitize makes s safe to print into Markdown or a log: printable ASCII only,
 // no pipes or backticks, capped in length. Test names and reasons derive from
 // untrusted output.
-func Sanitize(s string) string {
+func Sanitize(s string) string { return sanitizeN(s, MaxString) }
+
+// MaxNote caps a delivery note: both side labels, the alternative and a
+// destination-verification reason of up to MaxString bytes.
+const MaxNote = 2000
+
+// sanitizeN is Sanitize with a caller-chosen cap.
+func sanitizeN(s string, limit int) string {
 	var b strings.Builder
 	for _, r := range s {
 		switch {
@@ -101,7 +108,7 @@ func Sanitize(s string) string {
 		default:
 			b.WriteByte('?')
 		}
-		if b.Len() >= MaxString {
+		if b.Len() >= limit {
 			break
 		}
 	}
