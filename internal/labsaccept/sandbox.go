@@ -57,7 +57,13 @@ type SweepOutcome struct {
 // still be running when a later step holds the job's runtime token (readable
 // from that step's /proc/<pid>/environ by the same user, or by root through
 // sudo). It returns an error if anything remains after the final round, and the
-// job must then fail: a result produced beside a live stranger cannot be trusted.
+// job must then fail: a result produced beside a live stranger is not worth keeping.
+//
+// The sweep is hygiene, not a security control. It narrows what a stray process
+// can read; it does not contain a connector that is trying to get around it
+// (it can race the sweep, or act through the runner user's sudo and docker
+// access before the sweep starts). The limit on damage is that each connector
+// runs in its own workflow run with no secrets in it.
 //
 // The sweep's own process and its ancestors are never killed. Container
 // runtime processes (containerd shims and their children) are left to the
@@ -79,9 +85,11 @@ func Sweep(ctx context.Context, snap Snapshot, logf func(string, ...any)) (Sweep
 		if err != nil {
 			return out, err
 		}
-		lastP = selectVictims(procs, had, os.Getpid())
+		lastP = selectVictims(procs, had, os.Getpid(), hasLiveThreads)
 		for _, pid := range lastP {
-			killPID(ctx, pid)
+			if err := killPID(ctx, pid); err != nil {
+				logf("kill -9 %d failed: %v", pid, err)
+			}
 		}
 		cs, err := listContainers(ctx)
 		if err != nil {
@@ -108,13 +116,22 @@ func Sweep(ctx context.Context, snap Snapshot, logf func(string, ...any)) (Sweep
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
+	logSurvivors(ctx, lastP, logf)
 	return out, fmt.Errorf("sweep did not converge: %d processes and %d containers still appearing (pids %v)", len(lastP), len(lastC), lastP)
 }
 
 // selectVictims returns the pids that did not exist before the test, are not
-// the sweep or one of its ancestors, are not zombies, and are not part of the
-// container runtime's own tree.
-func selectVictims(procs []procInfo, had map[int]bool, self int) []int {
+// the sweep or one of its ancestors, are not zombies, are not kernel threads,
+// and are not part of the container runtime's own tree.
+//
+// Kernel threads (pid 2, kthreadd, and its descendants, such as the kworkers a
+// Docker teardown spawns) ignore SIGKILL and kill returns 0, so they reappear
+// as victims every round and the sweep never converges.
+//
+// A "Z" process is skipped unless liveThreads reports other threads still
+// running: when a main thread exits first, ps shows "Zl" but the process is
+// alive, and SIGKILL to its pid kills the whole group. liveThreads may be nil.
+func selectVictims(procs []procInfo, had map[int]bool, self int, liveThreads func(pid int) bool) []int {
 	byPID := map[int]procInfo{}
 	for _, p := range procs {
 		byPID[p.pid] = p
@@ -143,7 +160,13 @@ func selectVictims(procs []procInfo, had map[int]bool, self int) []int {
 	}
 	var v []int
 	for _, p := range procs {
-		if had[p.pid] || protected[p.pid] || strings.HasPrefix(p.stat, "Z") || inRuntime(p.pid) {
+		if had[p.pid] || protected[p.pid] || inRuntime(p.pid) {
+			continue
+		}
+		if strings.HasPrefix(p.stat, "Z") && !(liveThreads != nil && liveThreads(p.pid)) {
+			continue
+		}
+		if p.pid == 2 || isDescendant(byPID, p.pid, 2) {
 			continue
 		}
 		// The ps and docker children of this very sweep are descendants of self.
@@ -170,11 +193,59 @@ func isDescendant(byPID map[int]procInfo, pid, anc int) bool {
 	return false
 }
 
-func killPID(ctx context.Context, pid int) {
+// killPID sends SIGKILL. A process that already exited (ESRCH) is not an error.
+func killPID(ctx context.Context, pid int) error {
 	err := syscall.Kill(pid, syscall.SIGKILL)
 	if err == syscall.EPERM {
 		// A process the test started as root through sudo.
-		_ = exec.CommandContext(ctx, "sudo", "-n", "kill", "-9", strconv.Itoa(pid)).Run()
+		return exec.CommandContext(ctx, "sudo", "-n", "kill", "-9", strconv.Itoa(pid)).Run()
+	}
+	if err == syscall.ESRCH {
+		return nil
+	}
+	return err
+}
+
+// hasLiveThreads reports a process with more than one thread in
+// /proc/<pid>/status. Anywhere /proc is missing or unreadable it answers false.
+func hasLiveThreads(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, "Threads:"); ok {
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			return err == nil && n > 1
+		}
+	}
+	return false
+}
+
+// logSurvivors says what the processes that outlived every round are, so a
+// failed sweep can be diagnosed from the log.
+func logSurvivors(ctx context.Context, pids []int, logf func(string, ...any)) {
+	procs, err := listProcs(ctx)
+	if err != nil {
+		logf("survivors: cannot list processes: %v", err)
+		return
+	}
+	byPID := map[int]procInfo{}
+	for _, p := range procs {
+		byPID[p.pid] = p
+	}
+	for _, pid := range pids {
+		p, ok := byPID[pid]
+		if !ok {
+			logf("survivor pid=%d is gone now", pid)
+			continue
+		}
+		cmdline, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		cl := strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))
+		if len(cl) > 300 {
+			cl = cl[:300]
+		}
+		logf("survivor pid=%d ppid=%d state=%s comm=%s cmdline=%q", p.pid, p.ppid, p.stat, p.comm, cl)
 	}
 }
 

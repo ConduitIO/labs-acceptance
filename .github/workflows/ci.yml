@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Waiver expiry is measured from each entry's commit date (git blame), which needs history.
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -31,10 +33,13 @@ jobs:
         run: go test -race -count=1 ./...
       - name: manifest lint
         run: go run ./cmd/labsaccept lint --manifest manifest.yaml
+      - name: waiver lint
+        run: go run ./cmd/labsaccept lint-waivers --manifest manifest.yaml --waivers waivers.yaml
 
-  # Proves the sweep on a real runner: a setsid child, a root process started
+  # Exercises the sweep on a real runner: a setsid child, a root process started
   # through sudo and a detached container all survive a process-group kill, and
-  # must be gone after "sandbox sweep" with the runner still working.
+  # must be gone after "sandbox sweep" with the runner still working. This checks
+  # that the hygiene step works; it is not evidence that a hostile connector is contained.
   sweep-canary:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

@@ -1,0 +1,4 @@
+# Changes to what the matrix runs, what it excuses, and how it runs need the owner's review.
+/waivers.yaml   @devarismeroxa
+/manifest.yaml  @devarismeroxa
+/.github/       @devarismeroxa

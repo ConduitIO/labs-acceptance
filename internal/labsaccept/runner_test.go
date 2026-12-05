@@ -40,12 +40,23 @@ func fixtureRepos(t *testing.T) (string, map[string]string) {
 		if err := os.MkdirAll(dst, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		files, _ := os.ReadDir(filepath.Join("testdata/connectors", d.Name()))
-		for _, f := range files {
-			b, _ := os.ReadFile(filepath.Join("testdata/connectors", d.Name(), f.Name()))
-			if err := os.WriteFile(filepath.Join(dst, f.Name()), b, 0o644); err != nil {
-				t.Fatal(err)
+		root := filepath.Join("testdata/connectors", d.Name())
+		err := filepath.WalkDir(root, func(p string, de os.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
+			rel, _ := filepath.Rel(root, p)
+			if de.IsDir() {
+				return os.MkdirAll(filepath.Join(dst, rel), 0o755)
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(dst, rel), b, 0o644)
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 		git(dst, "init", "-q")
 		git(dst, "add", "-A")

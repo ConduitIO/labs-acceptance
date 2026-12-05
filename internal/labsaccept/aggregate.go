@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -40,9 +41,24 @@ type MatrixEntry struct {
 	Reason   string   `json:"reason"`
 	Listable bool     `json:"listable"`
 	Blockers []string `json:"blockers"`
+	// Waived lists the reviewed waivers behind a pass-waived outcome, each with its
+	// reason and tracking issue. Empty for every other outcome.
+	Waived []AppliedWaiver `json:"waived"`
+	// WaiverNotes reports this connector's waivers that did not apply (expired,
+	// wrong SHA, test did not run or passed, denylisted). Reported, never failing.
+	WaiverNotes []string `json:"waiver_notes"`
 	// Result is the validated per-connector evidence; nil when the outcome was
 	// decided without a run (needs-secrets, pending, no result produced).
 	Result *Result `json:"result,omitempty"`
+}
+
+// OutcomeLabel is the outcome as shown to people: pass-waived carries its count,
+// "pass-waived (2)", so it can never be read as a plain pass.
+func (e MatrixEntry) OutcomeLabel() string {
+	if e.Outcome == OutcomePassWaived {
+		return fmt.Sprintf("%s (%d)", e.Outcome, len(e.Waived))
+	}
+	return string(e.Outcome)
 }
 
 // Matrix is the aggregate over a manifest and a directory of results.
@@ -84,6 +100,15 @@ func Aggregate(m Manifest, manifestBytes []byte, resultsDir, runURL string, now 
 // run_url is this run's. This is a second line of defence: the first is that the
 // run's token cannot reach another run's artifacts at all.
 func AggregateRun(m Manifest, manifestBytes []byte, resultsDir, runURL, entryRepo string, now time.Time) (Matrix, []string, error) {
+	return AggregateRunWaivers(m, manifestBytes, nil, resultsDir, runURL, entryRepo, now)
+}
+
+// AggregateRunWaivers is AggregateRun with the reviewed waivers. A result is
+// untrusted, so a pass-waived outcome is re-derived here from the result's own
+// test list and the waivers on disk: it stands only if every skip and failure is
+// covered by a waiver that matches connector, SHA and test exactly, is unexpired
+// and is not denylisted. Otherwise the row is skipped or fail, and says why.
+func AggregateRunWaivers(m Manifest, manifestBytes []byte, ws Waivers, resultsDir, runURL, entryRepo string, now time.Time) (Matrix, []string, error) {
 	if entryRepo != "" {
 		e, ok := m.Find(entryRepo)
 		if !ok {
@@ -148,7 +173,8 @@ func AggregateRun(m Manifest, manifestBytes []byte, resultsDir, runURL, entryRep
 	}
 
 	for _, e := range m {
-		row := MatrixEntry{Repo: e.Repo, Commit: e.Commit, Suite: e.Suite, Blockers: []string{IntegrityGateBlocker, CrossEntryForgeryBlocker}}
+		row := MatrixEntry{Repo: e.Repo, Commit: e.Commit, Suite: e.Suite, Blockers: []string{IntegrityGateBlocker, CrossEntryForgeryBlocker},
+			Waived: []AppliedWaiver{}, WaiverNotes: []string{}}
 		if ok, oc, why := e.Runnable(); !ok {
 			row.Outcome, row.Reason = oc, why
 		} else if res, ok := found[e.Repo]; ok {
@@ -158,11 +184,21 @@ func AggregateRun(m Manifest, manifestBytes []byte, resultsDir, runURL, entryRep
 			default:
 				r := res
 				row.Outcome, row.Reason, row.Result = res.Outcome, res.Reason, &r
+				if res.Outcome == OutcomePassWaived {
+					row.Outcome, row.Reason, row.Waived = verifyPassWaived(res, e, ws, now)
+				}
+				row.WaiverNotes = EvaluateWaivers(ws, e.Repo, e.Commit, res.SDKVersion, res.Tests, now).Notes
 			}
 		} else if why, ok := bad[ArtifactPrefix+e.Name()]; ok {
 			row.Outcome, row.Reason = OutcomeFail, "result rejected by schema validation: "+why
 		} else {
 			row.Outcome, row.Reason = OutcomeInfraFail, "no result was produced for this entry (job crashed, was cancelled or never started)"
+		}
+		if row.Result == nil && len(row.WaiverNotes) == 0 {
+			row.WaiverNotes = EvaluateWaivers(ws, e.Repo, e.Commit, "", nil, now).Notes
+		}
+		if row.WaiverNotes == nil {
+			row.WaiverNotes = []string{}
 		}
 		mx.Entries = append(mx.Entries, row)
 		mx.Counts[row.Outcome]++
@@ -173,6 +209,58 @@ func AggregateRun(m Manifest, manifestBytes []byte, resultsDir, runURL, entryRep
 		}
 	}
 	return mx, notes, nil
+}
+
+// verifyPassWaived re-derives a pass-waived claim. It returns the outcome the
+// row gets: pass-waived with the applied waivers, or skipped or fail with the reason.
+func verifyPassWaived(res Result, e Entry, ws Waivers, now time.Time) (Outcome, string, []AppliedWaiver) {
+	runRe, err := regexp.Compile(e.RunPattern())
+	if err != nil {
+		return OutcomeFail, "pass-waived claimed but the entry's run pattern does not compile", []AppliedWaiver{}
+	}
+	var tree []TestResult
+	tops := map[string]bool{}
+	for _, t := range res.Tests {
+		if !strings.Contains(t.Name, "/") && runRe.MatchString(t.Name) {
+			tops[t.Name] = true
+		}
+	}
+	for _, t := range res.Tests {
+		top, _, _ := strings.Cut(t.Name, "/")
+		if tops[top] {
+			tree = append(tree, t)
+		}
+	}
+	ev := EvaluateWaivers(ws, e.Repo, e.Commit, res.SDKVersion, tree, now)
+	u := partitionNonPass(tree, ev.Applied)
+	switch {
+	case len(u.fails)+len(u.incomplete) > 0:
+		return OutcomeFail, "pass-waived claimed but a failing test has no valid waiver: " + Sanitize(append(append([]string{}, u.fails...), u.incomplete...)[0]), []AppliedWaiver{}
+	case len(u.skips) > 0:
+		return OutcomeSkipped, "pass-waived claimed but a skipped test has no valid waiver: " + Sanitize(u.skips[0]), []AppliedWaiver{}
+	case len(u.waivedSkips)+len(u.waivedFails) == 0:
+		return OutcomeFail, "pass-waived claimed but no waiver covers any test", []AppliedWaiver{}
+	}
+	wantExit := 0
+	if len(u.waivedFails) > 0 {
+		wantExit = 1
+	}
+	for _, r := range res.Runs {
+		if r.ExitCode != wantExit {
+			return OutcomeFail, fmt.Sprintf("pass-waived claimed but a run exited with status %d, expected %d", r.ExitCode, wantExit), []AppliedWaiver{}
+		}
+	}
+	got := appliedList(ev.Applied, append(append([]string{}, u.waivedSkips...), u.waivedFails...), tree)
+	if len(got) != len(res.Waived) {
+		return OutcomeFail, "pass-waived claimed but the result's waived list does not match the waivers on this branch", []AppliedWaiver{}
+	}
+	sort.Slice(res.Waived, func(i, j int) bool { return res.Waived[i].Test < res.Waived[j].Test })
+	for i := range got {
+		if got[i] != res.Waived[i] {
+			return OutcomeFail, "pass-waived claimed but the result's waived list does not match the waivers on this branch", []AppliedWaiver{}
+		}
+	}
+	return OutcomePassWaived, fmt.Sprintf("acceptance tests ran and passed except %d test(s) covered by reviewed waivers; not a pass", len(got)), got
 }
 
 // Summary renders the matrix as a Markdown table for the job summary. Every
@@ -199,7 +287,21 @@ func (mx Matrix) Summary() string {
 			sdk = Sanitize(e.Result.SDKVersion)
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", Sanitize(strings.TrimPrefix(e.Repo, "conduitio-labs/conduit-connector-")),
-			Sanitize(e.Suite), e.Outcome, Sanitize(e.Commit[:min(12, len(e.Commit))]), sdk, Sanitize(e.Reason))
+			Sanitize(e.Suite), e.OutcomeLabel(), Sanitize(e.Commit[:min(12, len(e.Commit))]), sdk, Sanitize(e.Reason))
+	}
+	for _, e := range mx.Entries {
+		if len(e.Waived) > 0 {
+			fmt.Fprintf(&b, "\n**%s waived tests** (a waiver is review evidence, not a pass):\n\n", Sanitize(strings.TrimPrefix(e.Repo, "conduitio-labs/conduit-connector-")))
+			for _, w := range e.Waived {
+				fmt.Fprintf(&b, "- %s (%s, expires %s): %s %s\n", Sanitize(w.Test), Sanitize(w.Result), Sanitize(w.Expires), Sanitize(w.Reason), Sanitize(w.Issue))
+			}
+		}
+		if len(e.WaiverNotes) > 0 {
+			fmt.Fprintf(&b, "\n**%s waivers that did not apply:**\n\n", Sanitize(strings.TrimPrefix(e.Repo, "conduitio-labs/conduit-connector-")))
+			for _, n := range e.WaiverNotes {
+				b.WriteString("- " + Sanitize(n) + "\n")
+			}
+		}
 	}
 	return b.String()
 }

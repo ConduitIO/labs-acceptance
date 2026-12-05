@@ -16,8 +16,12 @@ var shaPin = regexp.MustCompile(`^[^@\s]+@[0-9a-f]{40}$`)
 
 // lintWorkflow enforces the isolation rules of this repository (design
 // section 2): it runs untrusted third-party code, so it holds no secrets, no
-// write tokens, no cache another workflow could restore, and every action is
-// pinned by full commit SHA.
+// write tokens, and every action is pinned by full commit SHA.
+//
+// actions/cache is banned for one reason: a cache entry written by one run is
+// restored by later runs, so it is the only channel by which code in one run
+// could influence another. Artifacts are per run, and nothing else persists
+// between runs. The setup-* actions cache by default, so they must turn it off.
 func lintWorkflow(name string, data []byte) []string {
 	var p []string
 	add := func(f string, a ...any) { p = append(p, fmt.Sprintf("%s: %s", name, fmt.Sprintf(f, a...))) }
@@ -88,7 +92,7 @@ func lintWorkflow(name string, data []byte) []string {
 			}
 			act := strings.ToLower(strings.SplitN(u, "@", 2)[0])
 			if strings.HasPrefix(act, "actions/cache") {
-				add("job %s step %d: actions/cache is forbidden (the cache scope is shared)", jn, i)
+				add("job %s step %d: actions/cache is forbidden (it is the only channel that persists between runs)", jn, i)
 			}
 			with, _ := st["with"].(map[string]any)
 			if strings.HasPrefix(act, "actions/setup-") {

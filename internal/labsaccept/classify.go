@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Outcome is the result class for one connector. Only OutcomePass can ever be
@@ -16,6 +17,7 @@ type Outcome string
 
 const (
 	OutcomePass         Outcome = "pass"
+	OutcomePassWaived   Outcome = "pass-waived"
 	OutcomeFail         Outcome = "fail"
 	OutcomeSkipped      Outcome = "skipped"
 	OutcomeNoTest       Outcome = "no-test"
@@ -31,7 +33,7 @@ const (
 
 // AllOutcomes is the closed set, in display order.
 var AllOutcomes = []Outcome{
-	OutcomeIntegrity, OutcomePass, OutcomeFail, OutcomeSkipped, OutcomeNoTest, OutcomeFake,
+	OutcomeIntegrity, OutcomePass, OutcomePassWaived, OutcomeFail, OutcomeSkipped, OutcomeNoTest, OutcomeFake,
 	OutcomeFlaky, OutcomeNeedsSecrets, OutcomeBuildFail, OutcomeTimeout, OutcomePending, OutcomeInfraFail,
 }
 
@@ -92,6 +94,22 @@ type Classification struct {
 	Reason  string
 	Tests   []TestResult // sorted by name
 	Skips   []string
+	// Waived lists the waivers that covered a skip or failure when Outcome is
+	// pass-waived. It is empty for every other outcome.
+	Waived []AppliedWaiver
+	// WaiverNotes explains the connector's waivers that did not apply.
+	WaiverNotes []string
+}
+
+// WaiverContext carries the reviewed waivers into the classifier. The zero value
+// has no waivers, so Classify behaves exactly as it did before waivers existed.
+type WaiverContext struct {
+	Connector string
+	SHA       string
+	// SDKVersion is the connector's conduit-connector-sdk version from go.mod at SHA.
+	SDKVersion string
+	Waivers    Waivers
+	Now        time.Time
 }
 
 // Classify turns one run's event stream and exit status into an outcome.
@@ -103,6 +121,19 @@ type Classification struct {
 // fail event. Everything else is a non-pass. Exit status and event stream
 // disagreeing is a fail, not a pass.
 func Classify(evs []Event, exit Exit, run *regexp.Regexp) Classification {
+	return ClassifyWithWaivers(evs, exit, run, WaiverContext{})
+}
+
+// ClassifyWithWaivers is Classify with reviewed waivers. A run whose only
+// non-pass results are skips or failures covered by active waivers is
+// pass-waived, never pass. Everything else about the invariant above holds: a
+// waiver does not excuse a non-matching exit status, a crashed or hung test, a
+// failure it does not name, or a test outside the SDK version's cited waivable list (see EvaluateWaivers).
+//
+// With waived failures the binary exits 1 and the parents of a failing subtest
+// report fail too; those are accepted only because every leaf failure beneath
+// them is waived. Exit status 2 (panic) or any other code is never explained.
+func ClassifyWithWaivers(evs []Event, exit Exit, run *regexp.Regexp, wc WaiverContext) Classification {
 	final := map[string]string{}
 	var order []string
 	pkgFail := false
@@ -151,32 +182,50 @@ func Classify(evs []Event, exit Exit, run *regexp.Regexp) Classification {
 		}
 		return false
 	}
-	var failed []string
+	var treeTests []TestResult
 	for _, n := range order {
-		if inTree(n) && (final[n] == "fail" || final[n] == "incomplete") {
-			failed = append(failed, n)
+		if inTree(n) {
+			treeTests = append(treeTests, TestResult{Name: n, Result: final[n]})
 		}
 		if inTree(n) && final[n] == "skip" {
 			c.Skips = append(c.Skips, n)
 		}
 	}
 
+	// Waivers: decide which skips and leaf failures are covered. With no waivers
+	// every set below is empty and the classifier is exactly what it was.
+	ev := EvaluateWaivers(wc.Waivers, wc.Connector, wc.SHA, wc.SDKVersion, treeTests, wc.Now)
+	c.WaiverNotes = ev.Notes
+	u := partitionNonPass(treeTests, ev.Applied)
+	failureWaived := len(u.waivedFails) > 0
+	// Go exits 1 when a test fails and 2 on a panic or build problem. A waived
+	// failure explains exit status 1 and nothing else.
+	exitUnexplained := exit.Code != 0 && !(exit.Code == 1 && failureWaived && len(u.fails) == 0 && len(u.incomplete) == 0)
+
 	switch {
 	case len(tops) == 0 && exit.Code != 0:
 		c.Outcome, c.Reason = OutcomeFail, fmt.Sprintf("exit status %d and no test matched %s", exit.Code, run)
 	case len(tops) == 0:
 		c.Outcome, c.Reason = OutcomeNoTest, fmt.Sprintf("no test matched %s; zero events is not a pass", run)
-	case exit.Code != 0:
+	case exitUnexplained:
 		c.Outcome, c.Reason = OutcomeFail, fmt.Sprintf("test binary exited with status %d", exit.Code)
-	case pkgFail:
+	case pkgFail && !failureWaived:
 		c.Outcome, c.Reason = OutcomeFail, "package-level fail event with exit status 0: event stream and exit status disagree"
-	case len(failed) > 0:
-		c.Outcome, c.Reason = OutcomeFail, fmt.Sprintf("event stream and exit status disagree: %s ended %s with exit status 0", failed[0], final[failed[0]])
-	case len(c.Skips) > 0:
-		c.Outcome, c.Reason = OutcomeSkipped, fmt.Sprintf("%d acceptance test(s) skipped, first %s; a skip is not a pass", len(c.Skips), c.Skips[0])
+	case len(u.fails) > 0 || len(u.incomplete) > 0:
+		bad := append(append([]string{}, u.fails...), u.incomplete...)
+		sort.Strings(bad)
+		c.Outcome, c.Reason = OutcomeFail, fmt.Sprintf("event stream and exit status disagree: %s ended %s with exit status 0", bad[0], final[bad[0]])
+	case len(u.skips) > 0:
+		c.Outcome, c.Reason = OutcomeSkipped, fmt.Sprintf("%d acceptance test(s) skipped without a waiver, first %s; a skip is not a pass", len(u.skips), u.skips[0])
+		if len(ev.Notes) > 0 {
+			c.Reason += "; waiver refused: " + ev.Notes[0]
+		}
 	default:
 		for _, t := range tops {
-			if final[t] != "pass" {
+			// A top-level fail is acceptable only as the propagation of waived
+			// leaf failures; a top-level test cannot itself be waived, so with no
+			// uncovered failure above it can only be that.
+			if final[t] != "pass" && !(final[t] == "fail" && failureWaived) {
 				c.Outcome, c.Reason = OutcomeFail, fmt.Sprintf("top-level test %s did not report pass", t)
 				return c
 			}
@@ -190,6 +239,12 @@ func Classify(evs []Event, exit Exit, run *regexp.Regexp) Classification {
 				c.Outcome, c.Reason = OutcomeNoTest, fmt.Sprintf("%s passed but no acceptance case ran beneath it", t)
 				return c
 			}
+		}
+		if len(u.waivedSkips)+len(u.waivedFails) > 0 {
+			c.Waived = appliedList(ev.Applied, append(append([]string{}, u.waivedSkips...), u.waivedFails...), treeTests)
+			c.Outcome = OutcomePassWaived
+			c.Reason = fmt.Sprintf("acceptance tests ran and passed except %d test(s) covered by reviewed waivers; not a pass", len(c.Waived))
+			return c
 		}
 		c.Outcome, c.Reason = OutcomePass, "acceptance tests ran, none skipped, all passed, exit status 0"
 	}
