@@ -64,19 +64,30 @@ type MatrixEntry struct {
 }
 
 // AtMostOnceLabel is what at-most-once means, shown wherever the category is.
-const AtMostOnceLabel = "Messages published while the pipeline is stopped, restarting or disconnected are lost."
+const AtMostOnceLabel = "Source: messages published while the pipeline is stopped, restarting or disconnected are lost; messages a slow consumer drops are lost; messages received but not yet read are discarded at stop; records not yet durably written downstream are lost at a crash."
 
 // AtMostOnceDestinationLabel is the destination half of the category: a
-// publish-subscribe destination gets no acknowledgement from any receiver.
-const AtMostOnceDestinationLabel = "Records written by the destination are lost when no subscriber is connected, when the connection is down, and when the process crashes after Conduit acked them."
+// publish-subscribe destination gets no acknowledgement from any receiver. It
+// follows the delivery-semantics section of conduit-connector-nats-pubsub
+// (#183): the server has every record Conduit acks, and can still lose it.
+const AtMostOnceDestinationLabel = "Destination: records are lost when no subscriber is connected, when a slow subscriber is dropped by the server, when a cluster route, gateway or leafnode link fails, and when the server restarts before delivery, after Conduit acked them; any failed Write can duplicate records."
 
-// DeliveryNote is the full label for an entry: the loss statement and the
-// at-least-once alternative the manifest names.
+// DeliveryNote is the full label for an entry: the loss statement for each side
+// the connector has, and the at-least-once alternative the manifest names. A
+// source-only entry does not carry the destination label, nor a destination-only
+// entry the source label.
 func DeliveryNote(e Entry) string {
 	if e.Delivery != DeliveryAtMostOnce {
 		return ""
 	}
-	note := AtMostOnceLabel + " " + AtMostOnceDestinationLabel + " For at-least-once delivery use " + e.DeliveryAlternative + "."
+	var parts []string
+	if e.Sides != SidesDestination {
+		parts = append(parts, AtMostOnceLabel)
+	}
+	if e.Sides != SidesSource {
+		parts = append(parts, AtMostOnceDestinationLabel)
+	}
+	note := strings.Join(parts, " ") + " For at-least-once delivery use " + e.DeliveryAlternative + "."
 	if e.DestinationVerification == DestinationUnverifiedNone {
 		note += " Destination not verified: " + e.DestinationVerificationReason
 	}
@@ -488,7 +499,7 @@ func (mx Matrix) Summary() string {
 	}
 	for _, e := range mx.Entries {
 		if e.Delivery == DeliveryAtMostOnce {
-			fmt.Fprintf(&b, "\n**%s delivery: at-most-once.** %s\n", Sanitize(strings.TrimPrefix(e.Repo, "conduitio-labs/conduit-connector-")), Sanitize(e.DeliveryNote))
+			fmt.Fprintf(&b, "\n**%s delivery: at-most-once.** %s\n", Sanitize(strings.TrimPrefix(e.Repo, "conduitio-labs/conduit-connector-")), sanitizeN(e.DeliveryNote, MaxNote))
 		}
 		if len(e.Waived) > 0 {
 			fmt.Fprintf(&b, "\n**%s waived tests** (a waiver is review evidence, not a pass):\n\n", Sanitize(strings.TrimPrefix(e.Repo, "conduitio-labs/conduit-connector-")))
