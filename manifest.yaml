@@ -19,3 +19,5 @@
   timeout: 15m
   delivery: at-most-once
   delivery_alternative: https://github.com/ConduitIO/conduit-connector-jetstream
+  destination_verification: none
+  destination_verification_reason: "the driver ReadFromDestination returns its input (acceptance_test.go:33-35 at the pin), so TestDestination_Write_Success shows only that Open and Write return without error"

@@ -36,6 +36,18 @@ const (
 	// value besides the empty default. See Classify for what it changes.
 	DeliveryAtMostOnce = "at-most-once"
 
+	// SidesSource and SidesDestination declare a one-sided connector: the side
+	// it has. The empty default is a connector with both. The SDK skips every
+	// test of the missing side; only a declared one-sided connector may have
+	// those skips counted as side-absent rather than uncovered (see Classify).
+	SidesSource      = "source"
+	SidesDestination = "destination"
+
+	// DestinationUnverifiedNone declares that the entry's destination acceptance
+	// test cannot observe delivery (for example the driver's ReadFromDestination
+	// returns its input), so its pass is not evidence.
+	DestinationUnverifiedNone = "none"
+
 	DefaultTimeout = 15 * time.Minute
 	MaxTimeout     = 60 * time.Minute
 )
@@ -78,6 +90,17 @@ type Entry struct {
 	// delivery of the same system. Required with delivery: at-most-once, so the
 	// category label always says where to go.
 	DeliveryAlternative string `yaml:"delivery_alternative,omitempty"`
+	// Sides is empty (source and destination), "source" or "destination". See
+	// SidesSource. It is the only thing that lets the SDK's skip of an absent
+	// side be treated as absent; a connector cannot declare it by skipping.
+	Sides string `yaml:"sides,omitempty"`
+	// DestinationVerification is empty or "none". With "none" the destination
+	// acceptance tests are recorded as unverified: a would-be pass or
+	// pass-waived becomes skipped, and an at-most-once result says so.
+	DestinationVerification string `yaml:"destination_verification,omitempty"`
+	// DestinationVerificationReason says why delivery cannot be observed, with a
+	// pointer to the code. Required with destination_verification.
+	DestinationVerificationReason string `yaml:"destination_verification_reason,omitempty"`
 }
 
 // Name is the repository name without the owner and the "conduit-connector-" prefix.
@@ -174,6 +197,26 @@ func (e Entry) Lint() []string {
 		if err != nil || d <= 0 || d > MaxTimeout {
 			p = append(p, fmt.Sprintf("timeout %q must be a Go duration in (0, %s]", e.Timeout, MaxTimeout))
 		}
+	}
+	switch e.Sides {
+	case "", SidesSource, SidesDestination:
+	default:
+		p = append(p, fmt.Sprintf("sides %q must be empty, %s or %s", e.Sides, SidesSource, SidesDestination))
+	}
+	switch e.DestinationVerification {
+	case "":
+		if e.DestinationVerificationReason != "" {
+			p = append(p, "destination_verification_reason is only valid with destination_verification: none")
+		}
+	case DestinationUnverifiedNone:
+		if strings.TrimSpace(e.DestinationVerificationReason) == "" || len(e.DestinationVerificationReason) > MaxString {
+			p = append(p, fmt.Sprintf("destination_verification: none needs destination_verification_reason, 1 to %d bytes", MaxString))
+		}
+		if e.Sides == SidesSource {
+			p = append(p, "destination_verification is meaningless for a source-only connector")
+		}
+	default:
+		p = append(p, fmt.Sprintf("destination_verification %q must be empty or %s", e.DestinationVerification, DestinationUnverifiedNone))
 	}
 	switch e.Delivery {
 	case "":

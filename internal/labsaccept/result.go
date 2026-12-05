@@ -75,13 +75,16 @@ type Result struct {
 	Runs            []RunRecord     `json:"runs"`
 	Tests           []TestResult    `json:"tests"`
 	Skips           []string        `json:"skips"`
-	Waived          []AppliedWaiver `json:"waived"`
-	FakeIndicators  []string        `json:"fake_indicators"`
-	BinarySHA256    string          `json:"binary_sha256"`
-	ImageDigests    []ImageDigest   `json:"image_digests"`
-	RunURL          string          `json:"run_url"`
-	RanAt           string          `json:"ran_at"`
-	RunnerVersion   string          `json:"runner_version"`
+	// SideAbsent lists skips of the side a manifest-declared one-sided connector
+	// lacks, each printed with the SDK's exact skip message. Not in Skips.
+	SideAbsent     []string        `json:"side_absent"`
+	Waived         []AppliedWaiver `json:"waived"`
+	FakeIndicators []string        `json:"fake_indicators"`
+	BinarySHA256   string          `json:"binary_sha256"`
+	ImageDigests   []ImageDigest   `json:"image_digests"`
+	RunURL         string          `json:"run_url"`
+	RanAt          string          `json:"ran_at"`
+	RunnerVersion  string          `json:"runner_version"`
 }
 
 // Sanitize makes s safe to print into Markdown or a log: printable ASCII only,
@@ -251,6 +254,15 @@ func (r Result) Validate(requireCIURL bool) error {
 		}
 		if ok, _ := CheckWaivable(r.SDKVersion, w.Test); !ok {
 			add("waived test %s is not waivable for SDK %s", Sanitize(w.Test), Sanitize(r.SDKVersion))
+			break
+		}
+	}
+	if len(r.SideAbsent) > MaxTests {
+		add("more than %d side-absent tests", MaxTests)
+	}
+	for _, n := range r.SideAbsent {
+		if len(n) > MaxString || final[n] != "skip" {
+			add("side-absent test %s does not appear in tests as a skip", Sanitize(n))
 			break
 		}
 	}

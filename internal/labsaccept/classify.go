@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -105,7 +106,12 @@ type Classification struct {
 	Outcome Outcome
 	Reason  string
 	Tests   []TestResult // sorted by name
-	Skips   []string
+	// Skips lists the skipped tests that are not side-absent.
+	Skips []string
+	// SideAbsent lists the tests skipped by the SDK because the connector lacks
+	// that side, accepted as such because the manifest declares the connector
+	// one-sided and every absent-side test skipped with the SDK's exact message.
+	SideAbsent []string
 	// Waived lists the waivers that covered a skip or failure when Outcome is
 	// pass-waived. It is empty for every other outcome.
 	Waived []AppliedWaiver
@@ -125,6 +131,12 @@ type WaiverContext struct {
 	// Delivery is the manifest entry's delivery declaration ("" or
 	// DeliveryAtMostOnce). The zero value changes nothing.
 	Delivery string
+	// Sides is the manifest entry's sides declaration ("", SidesSource or
+	// SidesDestination).
+	Sides string
+	// DestinationUnverified is the manifest's destination_verification_reason
+	// when destination_verification is none, else empty.
+	DestinationUnverified string
 }
 
 // Classify turns one run's event stream and exit status into an outcome.
@@ -150,9 +162,13 @@ func Classify(evs []Event, exit Exit, run *regexp.Regexp) Classification {
 // them is waived. Exit status 2 (panic) or any other code is never explained.
 func ClassifyWithWaivers(evs []Event, exit Exit, run *regexp.Regexp, wc WaiverContext) Classification {
 	final := map[string]string{}
+	outputs := map[string]string{}
 	var order []string
 	pkgFail := false
 	for _, ev := range evs {
+		if ev.Action == "output" && ev.Test != "" && len(outputs[ev.Test]) < 4096 {
+			outputs[ev.Test] += ev.Output
+		}
 		if ev.Test == "" {
 			if ev.Action == "fail" {
 				pkgFail = true
@@ -202,16 +218,26 @@ func ClassifyWithWaivers(evs []Event, exit Exit, run *regexp.Regexp, wc WaiverCo
 		if inTree(n) {
 			treeTests = append(treeTests, TestResult{Name: n, Result: final[n]})
 		}
+	}
+	// Side-absent skips: only for a manifest-declared one-sided connector, only
+	// when every test of the absent side skipped with the SDK's exact message.
+	absent, absentNotes := sideAbsent(wc.Sides, wc.SDKVersion, tops, final, outputs)
+	for _, n := range order {
 		if inTree(n) && final[n] == "skip" {
-			c.Skips = append(c.Skips, n)
+			if absent[n] {
+				c.SideAbsent = append(c.SideAbsent, n)
+			} else {
+				c.Skips = append(c.Skips, n)
+			}
 		}
 	}
 
 	// Waivers: decide which skips and leaf failures are covered. With no waivers
 	// every set below is empty and the classifier is exactly what it was.
 	ev := EvaluateWaivers(wc.Waivers, wc.Connector, wc.SHA, wc.SDKVersion, treeTests, wc.Now)
-	c.WaiverNotes = ev.Notes
+	c.WaiverNotes = append(ev.Notes, absentNotes...)
 	u := partitionNonPass(treeTests, ev.Applied)
+	u.skips = withoutNames(u.skips, absent)
 	failureWaived := len(u.waivedFails) > 0
 	// Go exits 1 when a test fails and 2 on a panic or build problem. A waived
 	// failure explains exit status 1 and nothing else.
@@ -268,6 +294,10 @@ func ClassifyWithWaivers(evs []Event, exit Exit, run *regexp.Regexp, wc WaiverCo
 				return c
 			}
 		}
+		unverified := ""
+		if wc.DestinationUnverified != "" {
+			unverified = "; destination not verified, so TestDestination_Write_Success is not evidence: " + Sanitize(wc.DestinationUnverified)
+		}
 		if amo {
 			// A declared at-most-once connector is never pass or pass-waived: the
 			// label is the point. Waivers that applied are still recorded.
@@ -280,6 +310,13 @@ func ClassifyWithWaivers(evs []Event, exit Exit, run *regexp.Regexp, wc WaiverCo
 			} else {
 				c.Reason = "acceptance tests ran and passed; the manifest declares at-most-once delivery, so the result is at-most-once, not pass"
 			}
+			c.Reason += unverified
+			return c
+		}
+		if unverified != "" {
+			// Fail closed: a pass whose destination test cannot observe delivery
+			// would read as destination evidence it is not.
+			c.Outcome, c.Reason = OutcomeSkipped, "acceptance tests ran and passed"+unverified+"; not a pass"
 			return c
 		}
 		if len(u.waivedSkips)+len(u.waivedFails) > 0 {
@@ -352,4 +389,77 @@ func inherentSkips(sdkVersion string, skips, tops []string, final map[string]str
 		}
 	}
 	return true, ""
+}
+
+// sideAbsent decides which skipped tests are side-absent. All of these must
+// hold, else none are and every such skip stays uncovered (fail closed):
+//
+//   - the manifest declares the connector one-sided (sides);
+//   - the SDK version has a cited suite;
+//   - under a matching top-level test, every test of the absent side is skipped;
+//   - each of those skips printed exactly the SDK's message at the cited line
+//     of skipIfNoSource or skipIfNoDestination.
+//
+// It is evaluated per top-level test; a parent that fails any condition
+// contributes nothing. The second result explains each refusal.
+func sideAbsent(sides, sdkVersion string, tops []string, final, outputs map[string]string) (map[string]bool, []string) {
+	got := map[string]bool{}
+	if sides != SidesSource && sides != SidesDestination {
+		return got, nil
+	}
+	suite, ok := SDKSuites[sdkVersion]
+	if !ok {
+		return got, []string{fmt.Sprintf("side-absent skips refused: no cited acceptance-suite list for conduit-connector-sdk %s", sdkVersion)}
+	}
+	names, want := suite.absent(sides)
+	var notes []string
+	for _, top := range tops {
+		var set []string
+		bad := ""
+		for _, n := range names {
+			full := top + "/" + n
+			switch {
+			case final[full] != "skip":
+				bad = fmt.Sprintf("%s did not skip (%q)", full, final[full])
+			case !skipMessageIs(outputs[full], want):
+				bad = fmt.Sprintf("%s skipped without the SDK's message %q at acceptance_testing.go:%d", full, want.Message, want.Line)
+			}
+			if bad != "" {
+				break
+			}
+			set = append(set, full)
+		}
+		if bad != "" {
+			notes = append(notes, "side-absent skips refused under "+top+": "+bad)
+			continue
+		}
+		for _, f := range set {
+			got[f] = true
+		}
+	}
+	return got, notes
+}
+
+var skipLineRe = regexp.MustCompile(`^\s*acceptance_testing\.go:([0-9]+): (.*?)\s*$`)
+
+// skipMessageIs reports whether the test's output has a line that is exactly
+// the SDK's skip: file, cited line and message.
+func skipMessageIs(output string, want AbsentSkip) bool {
+	for _, l := range strings.Split(output, "\n") {
+		m := skipLineRe.FindStringSubmatch(l)
+		if m != nil && m[1] == strconv.Itoa(want.Line) && m[2] == want.Message {
+			return true
+		}
+	}
+	return false
+}
+
+func withoutNames(names []string, drop map[string]bool) []string {
+	var out []string
+	for _, n := range names {
+		if !drop[n] {
+			out = append(out, n)
+		}
+	}
+	return out
 }

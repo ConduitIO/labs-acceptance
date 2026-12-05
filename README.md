@@ -73,6 +73,9 @@ compose services. `aggregate` joins them into `matrix.json` plus a Markdown job 
   timeout: 15m                                       # optional, default 15m, max 60m
   delivery: at-most-once                             # optional; only value besides the default. See "At-most-once connectors"
   delivery_alternative: https://github.com/ConduitIO/conduit-connector-jetstream   # required with delivery
+  sides: source                                      # optional: source | destination, a declared one-sided connector
+  destination_verification: none                     # optional: the destination test cannot observe delivery
+  destination_verification_reason: why, with a pointer to the code   # required with destination_verification
 ```
 
 A repository enters the matrix, or its commit changes, only by a PR editing this file.
@@ -180,9 +183,28 @@ denied test of that SDK version on the waived test's side, each ending in `pass`
 `TestSource_*` needs the source denied tests, `TestDestination_*` the destination one, and the `TestSpecifier_*`
 tests need all of them. A source-only or destination-only connector has the other side skipped by the SDK
 (`skipIfNoSource`, `skipIfNoDestination`: v0.12.0 `acceptance_testing.go:884` and `:890`, v0.14.1 `:887` and `:893`),
-so requiring those would make every waiver for it inert. The skipped other-side test is still an uncovered skip of its
-own, so a one-sided connector is still not `pass-waived` today; that is a separate decision. A connector-defined wrapper that borrows a waivable name
+so requiring those would make every waiver for it inert. The skips themselves are counted by "One-sided connectors" below. A connector-defined wrapper that borrows a waivable name
 (`TestAcceptance/cdc/TestSource_Configure_Success` skipped before the SDK suite runs) therefore does not apply.
+
+## One-sided connectors
+
+A source-only or destination-only connector has every test of the other side skipped by the SDK. Those skips are
+counted as side-absent, not uncovered, only when all of these hold; otherwise they stay uncovered skips and the run is
+`skipped`:
+
+- the manifest declares the connector one-sided (`sides: source` or `sides: destination`); a connector cannot declare
+  it by skipping, so a two-sided connector that `t.Skip`s with the SDK's text gets nothing;
+- under each matching top-level test, every test of the absent side is skipped (a partial skip, or one that ran, fails
+  the whole set);
+- each skip's output is exactly the SDK's message at the cited line of `skipIfNoSource` or `skipIfNoDestination`:
+  `connector is missing the field NewSource` or `NewDestination`, printed as `acceptance_testing.go:<line>: <message>`
+  (v0.12.0 `:886` and `:892` inside the functions at `:884` and `:890`; v0.14.1 `:889` and `:895` inside `:887` and
+  `:893`).
+
+Side-absent skips are listed in `result.json` `side_absent`, not in `skips`, so a one-sided connector can be `pass` or
+`pass-waived`. `aggregate` re-checks the claim against the manifest and the test list (exactly every absent-side test
+under every acceptance test, each a skip); it cannot re-read the message, because a result carries no test output, so
+that one check rests on the runner, like the rest of a result.
 
 ## At-most-once connectors
 
@@ -192,7 +214,9 @@ and cannot replay, so the SDK acceptance tests that need either are skipped, and
 list. A plain run would call it `skipped` forever, which says nothing about what it does pass. A manifest entry may
 therefore declare `delivery: at-most-once` (with `delivery_alternative`, the connector to use for at-least-once).
 
-**Label:** "Messages published while the pipeline is stopped, restarting or disconnected are lost." The aggregate
+**Label:** "Messages published while the pipeline is stopped, restarting or disconnected are lost. Records written by the
+destination are lost when no subscriber is connected, when the connection is down, and when the process crashes after
+Conduit acked them." The aggregate
 (`matrix.json` `delivery_note`, and the job summary) carries it with a pointer to the alternative, for nats-pubsub
 [conduit-connector-jetstream](https://github.com/ConduitIO/conduit-connector-jetstream) (at-least-once).
 
@@ -216,7 +240,9 @@ Inherent to at-most-once, each cited in `denylist.go` (`DenyEntry.AtMostOnce`) a
 
 Not inherent, so they must pass: `TestSource_Read_Timeout` (teardown of an opened source) and
 `TestDestination_Write_Success`. Caveat on the second: the nats-pubsub driver's `ReadFromDestination` returns the
-records it was given, so that test does not observe delivery. The destination can lose messages too (core publish
+records it was given, so that test does not observe delivery. The manifest says so with `destination_verification: none`
+and a reason; the result reason, `delivery_note` and job summary then say "destination not verified", the test is
+never counted as evidence, and an entry that would otherwise be `pass` or `pass-waived` becomes `skipped`. The destination can lose messages too (core publish
 gets no server ack); conduit-connector-nats-pubsub#183 makes it refuse to open without `allowMessageLoss: true` for that reason.
 
 **`TestSource_Read_Success` at the pin.** nats-pubsub (`bc90cf70`, SDK v0.12.0) skips it with the comment "doesn't

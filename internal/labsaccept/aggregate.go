@@ -47,6 +47,11 @@ type MatrixEntry struct {
 	// Delivery is the manifest's delivery declaration, "" or "at-most-once". It
 	// comes from the manifest, never from a result.
 	Delivery string `json:"delivery"`
+	// Sides and DestinationVerification are the manifest's declarations, never a
+	// result's. DestinationVerification "none" means the destination acceptance
+	// test cannot observe delivery and is not evidence.
+	Sides                   string `json:"sides"`
+	DestinationVerification string `json:"destination_verification"`
 	// DeliveryNote is the label shown with an at-most-once entry: what is lost
 	// and where to get at-least-once delivery. Empty for other entries.
 	DeliveryNote string `json:"delivery_note"`
@@ -61,13 +66,21 @@ type MatrixEntry struct {
 // AtMostOnceLabel is what at-most-once means, shown wherever the category is.
 const AtMostOnceLabel = "Messages published while the pipeline is stopped, restarting or disconnected are lost."
 
+// AtMostOnceDestinationLabel is the destination half of the category: a
+// publish-subscribe destination gets no acknowledgement from any receiver.
+const AtMostOnceDestinationLabel = "Records written by the destination are lost when no subscriber is connected, when the connection is down, and when the process crashes after Conduit acked them."
+
 // DeliveryNote is the full label for an entry: the loss statement and the
 // at-least-once alternative the manifest names.
 func DeliveryNote(e Entry) string {
 	if e.Delivery != DeliveryAtMostOnce {
 		return ""
 	}
-	return AtMostOnceLabel + " For at-least-once delivery use " + e.DeliveryAlternative + "."
+	note := AtMostOnceLabel + " " + AtMostOnceDestinationLabel + " For at-least-once delivery use " + e.DeliveryAlternative + "."
+	if e.DestinationVerification == DestinationUnverifiedNone {
+		note += " Destination not verified: " + e.DestinationVerificationReason
+	}
+	return note
 }
 
 // OutcomeLabel is the outcome as shown to people: pass-waived carries its count,
@@ -192,7 +205,7 @@ func AggregateRunWaivers(m Manifest, manifestBytes []byte, ws Waivers, resultsDi
 
 	for _, e := range m {
 		row := MatrixEntry{Repo: e.Repo, Commit: e.Commit, Suite: e.Suite, Blockers: []string{IntegrityGateBlocker, CrossEntryForgeryBlocker},
-			Waived: []AppliedWaiver{}, WaiverNotes: []string{}, Delivery: e.Delivery, DeliveryNote: DeliveryNote(e)}
+			Waived: []AppliedWaiver{}, WaiverNotes: []string{}, Delivery: e.Delivery, DeliveryNote: DeliveryNote(e), Sides: e.Sides, DestinationVerification: e.DestinationVerification}
 		if ok, oc, why := e.Runnable(); !ok {
 			row.Outcome, row.Reason = oc, why
 		} else if res, ok := found[e.Repo]; ok {
@@ -210,6 +223,14 @@ func AggregateRunWaivers(m Manifest, manifestBytes []byte, ws Waivers, resultsDi
 					row.Outcome, row.Reason, row.Waived = verifyPassWaived(res, e, ws, now)
 				} else if res.Outcome == OutcomeAtMostOnce {
 					row.Outcome, row.Reason = OutcomeFail, "at-most-once claimed but the manifest entry does not declare delivery: at-most-once"
+				}
+				if row.Outcome == OutcomePass && len(res.SideAbsent) > 0 {
+					row.Outcome, row.Reason = verifyPlainPassSides(res, e)
+				}
+				if e.DestinationVerification == DestinationUnverifiedNone && (row.Outcome == OutcomePass || row.Outcome == OutcomePassWaived) {
+					// Fail closed: the destination test cannot observe delivery, so a
+					// pass would claim evidence it does not have.
+					row.Outcome, row.Reason, row.Waived = OutcomeSkipped, "destination not verified, so TestDestination_Write_Success is not evidence: "+Sanitize(e.DestinationVerificationReason)+"; not a pass", []AppliedWaiver{}
 				}
 				row.WaiverNotes = EvaluateWaivers(ws, e.Repo, e.Commit, res.SDKVersion, res.Tests, now).Notes
 			}
@@ -257,6 +278,19 @@ func verifyPassWaived(res Result, e Entry, ws Waivers, now time.Time) (Outcome, 
 	}
 	ev := EvaluateWaivers(ws, e.Repo, e.Commit, res.SDKVersion, tree, now)
 	u := partitionNonPass(tree, ev.Applied)
+	var topNames []string
+	finalTree := map[string]string{}
+	for _, t := range tree {
+		finalTree[t.Name] = t.Result
+	}
+	for t := range tops {
+		topNames = append(topNames, t)
+	}
+	absent, why := claimedSideAbsent(res, e, topNames, finalTree)
+	if why != "" {
+		return OutcomeSkipped, "pass-waived claimed but " + why, []AppliedWaiver{}
+	}
+	u.skips = withoutNames(u.skips, absent)
 	switch {
 	case len(u.fails)+len(u.incomplete) > 0:
 		return OutcomeFail, "pass-waived claimed but a failing test has no valid waiver: " + Sanitize(append(append([]string{}, u.fails...), u.incomplete...)[0]), []AppliedWaiver{}
@@ -322,6 +356,11 @@ func verifyAtMostOnce(res Result, e Entry, ws Waivers, now time.Time) (Outcome, 
 	}
 	ev := EvaluateWaivers(ws, e.Repo, e.Commit, res.SDKVersion, tree, now)
 	u := partitionNonPass(tree, ev.Applied)
+	absent, why := claimedSideAbsent(res, e, tops, final)
+	if why != "" {
+		return OutcomeSkipped, "at-most-once claimed but " + why, []AppliedWaiver{}
+	}
+	u.skips = withoutNames(u.skips, absent)
 	if len(u.fails)+len(u.incomplete) > 0 {
 		return OutcomeFail, "at-most-once claimed but a test failed without a valid waiver: " + Sanitize(append(append([]string{}, u.fails...), u.incomplete...)[0]), []AppliedWaiver{}
 	}
@@ -353,7 +392,72 @@ func verifyAtMostOnce(res Result, e Entry, ws Waivers, now time.Time) (Outcome, 
 	if len(u.skips) > 0 {
 		reason = fmt.Sprintf("acceptance tests ran and passed except %d skip(s) inherent to at-most-once delivery (%s); not a pass", len(u.skips), Sanitize(strings.Join(u.skips, ", ")))
 	}
+	if e.DestinationVerification == DestinationUnverifiedNone {
+		reason += "; destination not verified, so TestDestination_Write_Success is not evidence: " + Sanitize(e.DestinationVerificationReason)
+	}
 	return OutcomeAtMostOnce, reason, got
+}
+
+// claimedSideAbsent checks a result's side_absent claim against the manifest
+// (trusted) and the result's own test list. The claim stands only when the
+// manifest declares the connector one-sided, the SDK version has a cited suite,
+// and the claimed set is exactly every absent-side test under every matching
+// top-level test, each a skip. The SDK's exact skip message was checked by the
+// runner against the test output; a result does not carry output, so this
+// cannot re-check it, which is the same trust the rest of a result has.
+// It returns the claimed set, or a reason the claim is refused.
+func claimedSideAbsent(res Result, e Entry, tops []string, final map[string]string) (map[string]bool, string) {
+	got := map[string]bool{}
+	if len(res.SideAbsent) == 0 {
+		return got, ""
+	}
+	if e.Sides != SidesSource && e.Sides != SidesDestination {
+		return got, "side-absent skips are claimed but the manifest does not declare the connector one-sided"
+	}
+	suite, ok := SDKSuites[res.SDKVersion]
+	if !ok {
+		return got, "side-absent skips are claimed but there is no cited acceptance-suite list for conduit-connector-sdk " + Sanitize(res.SDKVersion)
+	}
+	names, _ := suite.absent(e.Sides)
+	want := map[string]bool{}
+	for _, top := range tops {
+		for _, n := range names {
+			if final[top+"/"+n] != "skip" {
+				return got, "side-absent skips are claimed but " + Sanitize(top+"/"+n) + " is not a skip"
+			}
+			want[top+"/"+n] = true
+		}
+	}
+	if len(want) != len(res.SideAbsent) {
+		return got, "the side-absent list is not exactly every test of the absent side"
+	}
+	for _, n := range res.SideAbsent {
+		if !want[n] {
+			return got, "side-absent test " + Sanitize(n) + " is not a test of the absent side"
+		}
+		got[n] = true
+	}
+	return got, ""
+}
+
+// verifyPlainPassSides re-checks a plain pass that claims side-absent skips.
+func verifyPlainPassSides(res Result, e Entry) (Outcome, string) {
+	runRe, err := regexp.Compile(e.RunPattern())
+	if err != nil {
+		return OutcomeFail, "pass claimed but the entry's run pattern does not compile"
+	}
+	final := map[string]string{}
+	var tops []string
+	for _, t := range res.Tests {
+		final[t.Name] = t.Result
+		if !strings.Contains(t.Name, "/") && runRe.MatchString(t.Name) {
+			tops = append(tops, t.Name)
+		}
+	}
+	if _, why := claimedSideAbsent(res, e, tops, final); why != "" {
+		return OutcomeFail, "pass claimed but " + why
+	}
+	return res.Outcome, res.Reason
 }
 
 // Summary renders the matrix as a Markdown table for the job summary. Every

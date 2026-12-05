@@ -53,6 +53,18 @@ type SDKSuite struct {
 	Commit   string
 	Waivable []WaivableEntry
 	Denied   []DenyEntry
+	// AbsentSource and AbsentDestination are the exact skips the SDK emits for
+	// a connector without that side (skipIfNoSource, skipIfNoDestination).
+	AbsentSource, AbsentDestination AbsentSkip
+}
+
+// AbsentSkip is the t.Skip the SDK calls for a missing side: the source line
+// of the call inside skipIfNoSource or skipIfNoDestination, which `go test`
+// prints as "acceptance_testing.go:<Line>: <Message>", and the message.
+type AbsentSkip struct {
+	Line    int
+	Message string
+	Cite    string
 }
 
 func waivable(file string, lines [8]int) []WaivableEntry {
@@ -83,8 +95,12 @@ func waivable(file string, lines [8]int) []WaivableEntry {
 // add an entry with line citations, and add it to TestSDKSuitesAreCited.
 var SDKSuites = map[string]SDKSuite{
 	"v0.12.0": {
-		Version:  "v0.12.0",
-		Commit:   "ac960937b97a7b0015ab3d1b7fe5c3c1518aec80",
+		Version: "v0.12.0",
+		Commit:  "ac960937b97a7b0015ab3d1b7fe5c3c1518aec80",
+		AbsentSource: AbsentSkip{Line: 886, Message: "connector is missing the field NewSource",
+			Cite: "acceptance_testing.go:884 (skipIfNoSource), :886 (t.Skip); called by every TestSource_ test"},
+		AbsentDestination: AbsentSkip{Line: 892, Message: "connector is missing the field NewDestination",
+			Cite: "acceptance_testing.go:890 (skipIfNoDestination), :892 (t.Skip); called by every TestDestination_ test"},
 		Waivable: waivable(SDKSuiteFile, [8]int{506, 512, 545, 565, 580, 779, 799, 814}),
 		Denied: []DenyEntry{
 			{Name: "TestSource_Open_ResumeAtPositionSnapshot", Guards: "positions and resume, ack, no loss",
@@ -103,8 +119,12 @@ var SDKSuites = map[string]SDKSuite{
 		},
 	},
 	"v0.14.1": {
-		Version:  "v0.14.1",
-		Commit:   "8acb9a87bf645dfba79518b9172a12cfc063dea5",
+		Version: "v0.14.1",
+		Commit:  "8acb9a87bf645dfba79518b9172a12cfc063dea5",
+		AbsentSource: AbsentSkip{Line: 889, Message: "connector is missing the field NewSource",
+			Cite: "acceptance_testing.go:887 (skipIfNoSource), :889 (t.Skip); called by every TestSource_ test"},
+		AbsentDestination: AbsentSkip{Line: 895, Message: "connector is missing the field NewDestination",
+			Cite: "acceptance_testing.go:893 (skipIfNoDestination), :895 (t.Skip); called by every TestDestination_ test"},
 		Waivable: waivable(SDKSuiteFile, [8]int{506, 512, 545, 564, 579, 778, 797, 812}),
 		Denied: []DenyEntry{
 			{Name: "TestSource_Open_ResumeAtPositionSnapshot", Guards: "positions and resume, ack, no loss",
@@ -211,4 +231,30 @@ func (s SDKSuite) isSDKTest(name string) bool {
 		}
 	}
 	return false
+}
+
+// sideTests returns the names of every acceptance test of one side
+// ("TestSource_" or "TestDestination_") of the suite.
+func (s SDKSuite) sideTests(prefix string) []string {
+	var out []string
+	for _, w := range s.Waivable {
+		if strings.HasPrefix(w.Name, prefix) {
+			out = append(out, w.Name)
+		}
+	}
+	for _, d := range s.Denied {
+		if strings.HasPrefix(d.Name, prefix) {
+			out = append(out, d.Name)
+		}
+	}
+	return out
+}
+
+// absent returns the tests and the exact skip of the side a one-sided
+// connector lacks: sides is the side it has (SidesSource or SidesDestination).
+func (s SDKSuite) absent(sides string) ([]string, AbsentSkip) {
+	if sides == SidesSource {
+		return s.sideTests("TestDestination_"), s.AbsentDestination
+	}
+	return s.sideTests("TestSource_"), s.AbsentSource
 }

@@ -192,7 +192,11 @@ func TestClassifyAtMostOnceProperty(t *testing.T) {
 		if got.Outcome == OutcomePass || got.Outcome == OutcomePassWaived {
 			t.Fatalf("at-most-once entry got %s", got.Outcome)
 		}
-		onlyInherent := sdk == "v0.12.0" || sdk == "v0.14.1"
+		// With no skip nothing depends on the cited list, so a declared entry is
+		// at-most-once on any SDK. With skips, they must all be the three inherent
+		// tests and the SDK version must have a cited list.
+		cited := sdk == "v0.12.0" || sdk == "v0.14.1"
+		onlyInherent := len(skipped) == 0 || cited
 		for _, s := range skipped {
 			if s != tSnap && s != tCDC && s != tRead {
 				onlyInherent = false
