@@ -32,6 +32,10 @@ func main() {
 		err = cmdRun(ctx, os.Args[2:])
 	case "aggregate":
 		err = cmdAggregate(os.Args[2:])
+	case "workflows":
+		err = cmdWorkflows(os.Args[2:])
+	case "sandbox":
+		err = cmdSandbox(ctx, os.Args[2:])
 	case "validate":
 		err = cmdValidate(os.Args[2:])
 	default:
@@ -44,7 +48,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: labsaccept lint|plan|run|aggregate|validate [flags]")
+	fmt.Fprintln(os.Stderr, "usage: labsaccept lint|plan|run|aggregate|sandbox|workflows|validate [flags]")
 	os.Exit(2)
 }
 
@@ -135,6 +139,7 @@ func cmdAggregate(args []string) error {
 	out := fs.String("out", "matrix.json", "aggregate JSON to write")
 	summary := fs.String("summary", "", "Markdown summary file to append to (e.g. $GITHUB_STEP_SUMMARY)")
 	runURL := fs.String("run-url", "", "CI run URL")
+	entry := fs.String("entry", "", "the one manifest repo this run is dedicated to; results for any other connector are refused")
 	_ = fs.Parse(args)
 	raw, err := os.ReadFile(*manifest)
 	if err != nil {
@@ -144,7 +149,7 @@ func cmdAggregate(args []string) error {
 	if err != nil {
 		return err
 	}
-	mx, notes, err := labsaccept.Aggregate(m, raw, *results, *runURL, time.Now())
+	mx, notes, err := labsaccept.AggregateRun(m, raw, *results, *runURL, *entry, time.Now())
 	if err != nil {
 		return err
 	}
@@ -196,4 +201,48 @@ func cmdValidate(args []string) error {
 		fmt.Printf("%s: valid\n", p)
 	}
 	return nil
+}
+
+// cmdSandbox is the process and container hygiene around the test step:
+// `sandbox snapshot` before it, `sandbox sweep` after it and before any step
+// that holds a token. Sweep exits non-zero if anything it could not remove
+// remains.
+func cmdSandbox(ctx context.Context, args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: labsaccept sandbox snapshot|sweep --file <path>")
+	}
+	fs := flag.NewFlagSet("sandbox", flag.ExitOnError)
+	file := fs.String("file", "sandbox-snapshot.json", "snapshot file")
+	_ = fs.Parse(args[1:])
+	switch args[0] {
+	case "snapshot":
+		s, err := labsaccept.TakeSnapshot(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("snapshot: %d processes, %d containers\n", len(s.PIDs), len(s.Containers))
+		return labsaccept.WriteSnapshot(*file, s)
+	case "sweep":
+		s, err := labsaccept.ReadSnapshot(*file)
+		if err != nil {
+			return fmt.Errorf("no snapshot, refusing to continue: %w", err)
+		}
+		out, err := labsaccept.Sweep(ctx, s, func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) })
+		fmt.Printf("sweep: killed %d processes %v, removed %d containers\n", len(out.KilledPIDs), out.KilledPIDs, len(out.RemovedContainers))
+		return err
+	}
+	return fmt.Errorf("unknown sandbox command %q", args[0])
+}
+
+// cmdWorkflows regenerates .github/workflows/entry-<name>.yml from the manifest.
+func cmdWorkflows(args []string) error {
+	fs := flag.NewFlagSet("workflows", flag.ExitOnError)
+	manifest := fs.String("manifest", "manifest.yaml", "manifest path")
+	dir := fs.String("dir", ".github/workflows", "workflow directory")
+	_ = fs.Parse(args)
+	m, err := labsaccept.LoadManifest(*manifest)
+	if err != nil {
+		return err
+	}
+	return labsaccept.WriteEntryWorkflows(m, *dir)
 }

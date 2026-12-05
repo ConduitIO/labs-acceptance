@@ -31,3 +31,35 @@ jobs:
         run: go test -race -count=1 ./...
       - name: manifest lint
         run: go run ./cmd/labsaccept lint --manifest manifest.yaml
+
+  # Proves the sweep on a real runner: a setsid child, a root process started
+  # through sudo and a detached container all survive a process-group kill, and
+  # must be gone after "sandbox sweep" with the runner still working.
+  sweep-canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build
+        run: go build -o "$RUNNER_TEMP/labsaccept" ./cmd/labsaccept
+      - name: snapshot
+        run: '"$RUNNER_TEMP/labsaccept" sandbox snapshot --file "$RUNNER_TEMP/snap.json"'
+      - name: start strays
+        run: |
+          setsid sleep 7771 >/dev/null 2>&1 < /dev/null &
+          sudo setsid sleep 7772 >/dev/null 2>&1 < /dev/null &
+          docker run -d --name stray alpine:3.20 sleep 7773
+          sleep 1
+          pgrep -f '[s]leep 7771' && pgrep -f '[s]leep 7772' && docker ps -q --filter name=stray | grep -q .
+      - name: sweep
+        run: '"$RUNNER_TEMP/labsaccept" sandbox sweep --file "$RUNNER_TEMP/snap.json"'
+      - name: strays are gone
+        run: |
+          if pgrep -f 'sleep 777[12]'; then echo "stray process survived"; exit 1; fi
+          if [ -n "$(docker ps -aq --filter name=stray)" ]; then echo "stray container survived"; exit 1; fi
