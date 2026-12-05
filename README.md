@@ -71,6 +71,8 @@ compose services. `aggregate` joins them into `matrix.json` plus a Markdown job 
   package: .                                         # optional, default "."
   run: ^TestAcceptance                               # optional, default "^TestAcceptance"
   timeout: 15m                                       # optional, default 15m, max 60m
+  delivery: at-most-once                             # optional; only value besides the default. See "At-most-once connectors"
+  delivery_alternative: https://github.com/ConduitIO/conduit-connector-jetstream   # required with delivery
 ```
 
 A repository enters the matrix, or its commit changes, only by a PR editing this file.
@@ -174,8 +176,56 @@ that differs from the built one. The linter pre-checks go.mod at the pinned SHA,
 built version, and `aggregate` on the version in the result.
 
 A waiver also needs a real suite instance: the waived node's parent must have, as direct children in the run, every
-denied test of that SDK version, each ending in `pass`. A connector-defined wrapper that borrows a waivable name
+denied test of that SDK version on the waived test's side, each ending in `pass`. The side is the name prefix:
+`TestSource_*` needs the source denied tests, `TestDestination_*` the destination one, and the `TestSpecifier_*`
+tests need all of them. A source-only or destination-only connector has the other side skipped by the SDK
+(`skipIfNoSource`, `skipIfNoDestination`: v0.12.0 `acceptance_testing.go:884` and `:890`, v0.14.1 `:887` and `:893`),
+so requiring those would make every waiver for it inert. The skipped other-side test is still an uncovered skip of its
+own, so a one-sided connector is still not `pass-waived` today; that is a separate decision. A connector-defined wrapper that borrows a waivable name
 (`TestAcceptance/cdc/TestSource_Configure_Success` skipped before the SDK suite runs) therefore does not apply.
+
+## At-most-once connectors
+
+Some systems are at-most-once by protocol. Core NATS pub/sub is one: a message is delivered only to the subscribers
+connected when it is published, and nothing is stored. `conduit-connector-nats-pubsub` cannot resume from a position
+and cannot replay, so the SDK acceptance tests that need either are skipped, and all three are on the never-waivable
+list. A plain run would call it `skipped` forever, which says nothing about what it does pass. A manifest entry may
+therefore declare `delivery: at-most-once` (with `delivery_alternative`, the connector to use for at-least-once).
+
+**Label:** "Messages published while the pipeline is stopped, restarting or disconnected are lost." The aggregate
+(`matrix.json` `delivery_note`, and the job summary) carries it with a pointer to the alternative, for nats-pubsub
+[conduit-connector-jetstream](https://github.com/ConduitIO/conduit-connector-jetstream) (at-least-once).
+
+**Rule.** An entry with `delivery: at-most-once` gets the outcome `at-most-once` (never `pass`, never `pass-waived`)
+when its only non-passes are skips of the tests below, exit status is 0, and every other denied test of the SDK
+version passed beside them in the same suite instance. Anything else is judged as before: a failure, a crash, a
+different skip, an SDK version with no cited list, a connector-defined wrapper node. The field never turns a failure
+into anything, and without it the same skips stay `skipped`. `aggregate` re-derives the outcome from the result's
+test list, so a result cannot claim the category for an entry that does not declare it, and a `pass` reported for a
+declared at-most-once entry is shown as `at-most-once`. Waivers do not combine with the inherent skips: a waiver needs a
+whole suite instance, which a run that skips them is not. `at-most-once` is not listable; the blockers and
+`publishable: false` are unchanged.
+
+Inherent to at-most-once, each cited in `denylist.go` (`DenyEntry.AtMostOnce`) at both cited SDK versions:
+
+| Denied test | Why a skip is inherent |
+| --- | --- |
+| `TestSource_Open_ResumeAtPositionSnapshot` | Writes records before any subscription exists, acks half, reopens at the last position and requires the rest. Needs replay from a position. |
+| `TestSource_Open_ResumeAtPositionCDC` | The same, with CDC records. |
+| `TestSource_Read_Success` | Its `snapshot` subtest writes 10 records before the source exists, opens "listen from beginning" and requires all 10. Needs replay. See below. |
+
+Not inherent, so they must pass: `TestSource_Read_Timeout` (teardown of an opened source) and
+`TestDestination_Write_Success`. Caveat on the second: the nats-pubsub driver's `ReadFromDestination` returns the
+records it was given, so that test does not observe delivery. The destination can lose messages too (core publish
+gets no server ack); conduit-connector-nats-pubsub#183 makes it refuse to open without `allowMessageLoss: true` for that reason.
+
+**`TestSource_Read_Success` at the pin.** nats-pubsub (`bc90cf70`, SDK v0.12.0) skips it with the comment "doesn't
+persist messages". That is a harness limitation, not a hidden read bug: with the skip removed at that commit
+(2026-12-04, nats 2.10.20, `go test -run TestAcceptance`) `Read_Success/snapshot` fails with `context deadline
+exceeded` (the 10 records were published before the source subscribed, so they are gone) and `Read_Success/cdc`
+passes (20 records written while the source runs, unique positions, records equal), as does `Read_Timeout`. The
+matrix run keeps the skip, so the live-read path is not in matrix evidence; it is covered by the connector's own
+integration tests and by this one-off run.
 
 ## Not done yet
 

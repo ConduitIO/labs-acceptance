@@ -192,10 +192,10 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 	var last Classification
 	for i := 1; i <= o.Runs; i++ {
 		o.Logf("run %d/%d", i, o.Runs)
-		rec, c := execute(ctx, bin, pkgDir, runHome, runTmp, work, e, runRe, WaiverContext{Connector: e.Repo, SHA: e.Commit, SDKVersion: res.SDKVersion, Waivers: o.Waivers, Now: o.Now()})
+		rec, c := execute(ctx, bin, pkgDir, runHome, runTmp, work, e, runRe, WaiverContext{Connector: e.Repo, SHA: e.Commit, SDKVersion: res.SDKVersion, Waivers: o.Waivers, Now: o.Now(), Delivery: e.Delivery})
 		res.Runs = append(res.Runs, rec)
 		last = c
-		if c.Outcome != OutcomePass && c.Outcome != OutcomePassWaived {
+		if !c.Outcome.passLike() {
 			break
 		}
 	}
@@ -225,13 +225,13 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 
 	// Repeatable: a pass on run 1 and a non-pass later is flaky, not a pass.
 	outcome, reason := last.Outcome, last.Reason
-	if len(res.Runs) > 1 && (last.Outcome != OutcomePass && last.Outcome != OutcomePassWaived || res.Runs[0].Outcome != last.Outcome) {
+	if len(res.Runs) > 1 && (!last.Outcome.passLike() || res.Runs[0].Outcome != last.Outcome) {
 		outcome, reason = OutcomeFlaky, fmt.Sprintf("run 1 was %s, run %d was %s: %s", res.Runs[0].Outcome, len(res.Runs), last.Outcome, last.Reason)
 	}
 	if outcome != last.Outcome {
 		res.Waived = []AppliedWaiver{}
 	}
-	if outcome == OutcomePass || outcome == OutcomePassWaived {
+	if outcome.passLike() {
 		switch {
 		case e.System == SystemFake:
 			outcome, reason = OutcomeFake, "manifest declares the system as a fake; a fake is not the real system"
@@ -239,7 +239,7 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 			outcome, reason = OutcomeFake, "manifest declares a real system but the test package imports a fake: "+strings.Join(res.FakeIndicators, ", ")
 		}
 	}
-	if outcome != OutcomePassWaived {
+	if outcome != OutcomePassWaived && outcome != OutcomeAtMostOnce {
 		res.Waived = []AppliedWaiver{}
 	}
 	return fail(outcome, "%s", reason)

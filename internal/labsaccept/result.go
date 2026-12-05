@@ -171,7 +171,7 @@ func (r Result) Validate(requireCIURL bool) error {
 	if r.BinarySHA256 != "" && !sha256Re.MatchString(r.BinarySHA256) {
 		add("binary_sha256 is not a sha256")
 	}
-	if (r.Outcome == OutcomePass || r.Outcome == OutcomePassWaived) && r.BinarySHA256 == "" {
+	if r.Outcome.passLike() && r.BinarySHA256 == "" {
 		add("a pass must carry the test binary hash")
 	}
 	if len(r.Tests) > MaxTests {
@@ -212,8 +212,22 @@ func (r Result) Validate(requireCIURL bool) error {
 		if len(r.Waived) == 0 {
 			add("a pass-waived must list the waivers that cover its skips and failures")
 		}
-	} else if len(r.Waived) > 0 {
-		add("only a pass-waived may list waived tests")
+	} else if r.Outcome != OutcomeAtMostOnce && len(r.Waived) > 0 {
+		add("only a pass-waived or at-most-once may list waived tests")
+	}
+	if r.Outcome == OutcomeAtMostOnce {
+		if len(r.Runs) < 2 {
+			add("an at-most-once needs two agreeing runs, got %d", len(r.Runs))
+		}
+		for _, run := range r.Runs {
+			if run.Outcome != OutcomeAtMostOnce {
+				add("an at-most-once cannot contain a run that is not at-most-once")
+				break
+			}
+		}
+		if r.System != SystemReal || len(r.FakeIndicators) > 0 {
+			add("an at-most-once cannot carry a non-real system or fake indicators")
+		}
 	}
 	if len(r.Waived) > MaxTests {
 		add("more than %d waived tests", MaxTests)

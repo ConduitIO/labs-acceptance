@@ -399,14 +399,21 @@ func EvaluateWaivers(ws Waivers, connector, sha, sdkVersion string, tests []Test
 // excuse a mode in which no integrity test ran. The waived node's parent must
 // have, as direct children in this run, every denied test of the SDK version,
 // each ending in pass. It returns the ones that did not.
+//
+// Only the denied tests on the waived test's side are required (see
+// SDKSuite.siblingsRequired): for a source-only or destination-only connector
+// the SDK skips the other side, and requiring those would make every waiver
+// for such a connector inert. A connector with both sides whose other side
+// fails is still not pass-waived, because that failure is uncovered.
 func integrityNotPassed(sdkVersion, test string, final map[string]string) []string {
 	suite, ok := SDKSuites[sdkVersion]
 	if !ok {
 		return []string{"no cited suite"}
 	}
 	parent := test[:strings.LastIndex(test, "/")]
+	last := test[strings.LastIndex(test, "/")+1:]
 	var bad []string
-	for _, d := range suite.Denied {
+	for _, d := range suite.siblingsRequired(last) {
 		if final[parent+"/"+d.Name] != "pass" {
 			bad = append(bad, d.Name)
 		}

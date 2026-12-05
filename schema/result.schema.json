@@ -11,8 +11,8 @@
     "repo": {"type": "string", "pattern": "^conduitio-labs/conduit-connector-[a-z0-9][a-z0-9-]*$"},
     "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The pinned commit that was checked out and verified."},
     "suite": {"enum": ["v1", "v2"]},
-    "system": {"enum": ["real", "fake"], "description": "As declared in the manifest. A pass requires real."},
-    "outcome": {"enum": ["data-integrity-open", "pass", "pass-waived", "fail", "skipped", "no-test", "fake", "flaky", "needs-secrets", "build-failed", "timeout", "pending", "infra-failed"], "description": "data-integrity-open is assigned by the integrity gate, never by a run."},
+    "system": {"enum": ["real", "fake"], "description": "As declared in the manifest. A pass or at-most-once requires real."},
+    "outcome": {"enum": ["data-integrity-open", "pass", "pass-waived", "at-most-once", "fail", "skipped", "no-test", "fake", "flaky", "needs-secrets", "build-failed", "timeout", "pending", "infra-failed"], "description": "data-integrity-open is assigned by the integrity gate, never by a run."},
     "reason": {"type": "string", "maxLength": 500},
     "sdk_version": {"type": "string", "description": "conduit-connector-sdk version in the pinned go.mod, or none."},
     "commons_version": {"type": "string"},
@@ -36,7 +36,7 @@
     },
     "skips": {"type": "array", "maxItems": 2000, "items": {"type": "string", "maxLength": 500}},
     "waived": {
-      "type": "array", "maxItems": 2000, "description": "Reviewed waivers (waivers.yaml) that covered a skipped or failing test. Non-empty only for pass-waived.",
+      "type": "array", "maxItems": 2000, "description": "Reviewed waivers (waivers.yaml) that covered a skipped or failing test. Non-empty only for pass-waived or at-most-once.",
       "items": {"type": "object", "additionalProperties": false, "required": ["test", "result", "reason", "issue", "expires"], "properties": {"test": {"type": "string", "maxLength": 500}, "result": {"enum": ["skip", "fail"]}, "reason": {"type": "string", "maxLength": 500}, "issue": {"type": "string", "pattern": "^https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/issues/[0-9]{1,9}$"}, "expires": {"type": "string", "format": "date"}}}
     },
     "fake_indicators": {"type": "array", "maxItems": 50, "items": {"type": "string", "maxLength": 500}},

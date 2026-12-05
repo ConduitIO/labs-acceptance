@@ -17,3 +17,5 @@
   services: compose
   compose_file: test/docker-compose.yml
   timeout: 15m
+  delivery: at-most-once
+  delivery_alternative: https://github.com/ConduitIO/conduit-connector-jetstream
