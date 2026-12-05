@@ -83,7 +83,7 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 		SchemaVersion: ResultSchemaVersion, Repo: e.Repo, Commit: e.Commit, Suite: e.Suite, System: e.System,
 		SDKVersion: "none", CommonsVersion: "none",
 		AcceptanceSuite: AcceptanceSuite{Level: e.Suite},
-		Runs:            []RunRecord{}, Tests: []TestResult{}, Skips: []string{}, FakeIndicators: []string{}, ImageDigests: []ImageDigest{},
+		Runs:            []RunRecord{}, Tests: []TestResult{}, Skips: []string{}, SideAbsent: []string{}, FakeIndicators: []string{}, ImageDigests: []ImageDigest{},
 		Waived: []AppliedWaiver{},
 		RunURL: o.RunURL, RanAt: time.Now().UTC().Format(time.RFC3339), RunnerVersion: o.RunnerVersion,
 	}
@@ -192,14 +192,17 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 	var last Classification
 	for i := 1; i <= o.Runs; i++ {
 		o.Logf("run %d/%d", i, o.Runs)
-		rec, c := execute(ctx, bin, pkgDir, runHome, runTmp, work, e, runRe, WaiverContext{Connector: e.Repo, SHA: e.Commit, SDKVersion: res.SDKVersion, Waivers: o.Waivers, Now: o.Now()})
+		rec, c := execute(ctx, bin, pkgDir, runHome, runTmp, work, e, runRe, WaiverContext{Connector: e.Repo, SHA: e.Commit, SDKVersion: res.SDKVersion, Waivers: o.Waivers, Now: o.Now(), Delivery: e.Delivery, Sides: e.Sides, DestinationUnverified: destUnverified(e)})
 		res.Runs = append(res.Runs, rec)
 		last = c
-		if c.Outcome != OutcomePass && c.Outcome != OutcomePassWaived {
+		if !c.Outcome.passLike() {
 			break
 		}
 	}
-	res.Tests, res.Skips = last.Tests, last.Skips
+	res.Tests, res.Skips, res.SideAbsent = last.Tests, last.Skips, last.SideAbsent
+	if res.SideAbsent == nil {
+		res.SideAbsent = []string{}
+	}
 	res.Waived = last.Waived
 	if res.Waived == nil {
 		res.Waived = []AppliedWaiver{}
@@ -225,13 +228,13 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 
 	// Repeatable: a pass on run 1 and a non-pass later is flaky, not a pass.
 	outcome, reason := last.Outcome, last.Reason
-	if len(res.Runs) > 1 && (last.Outcome != OutcomePass && last.Outcome != OutcomePassWaived || res.Runs[0].Outcome != last.Outcome) {
+	if len(res.Runs) > 1 && (!last.Outcome.passLike() || res.Runs[0].Outcome != last.Outcome) {
 		outcome, reason = OutcomeFlaky, fmt.Sprintf("run 1 was %s, run %d was %s: %s", res.Runs[0].Outcome, len(res.Runs), last.Outcome, last.Reason)
 	}
 	if outcome != last.Outcome {
 		res.Waived = []AppliedWaiver{}
 	}
-	if outcome == OutcomePass || outcome == OutcomePassWaived {
+	if outcome.passLike() {
 		switch {
 		case e.System == SystemFake:
 			outcome, reason = OutcomeFake, "manifest declares the system as a fake; a fake is not the real system"
@@ -239,10 +242,19 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 			outcome, reason = OutcomeFake, "manifest declares a real system but the test package imports a fake: "+strings.Join(res.FakeIndicators, ", ")
 		}
 	}
-	if outcome != OutcomePassWaived {
+	if outcome != OutcomePassWaived && outcome != OutcomeAtMostOnce {
 		res.Waived = []AppliedWaiver{}
 	}
 	return fail(outcome, "%s", reason)
+}
+
+// destUnverified is the manifest's reason the destination test is not evidence,
+// or "" when the destination is verified.
+func destUnverified(e Entry) string {
+	if e.DestinationVerification == DestinationUnverifiedNone {
+		return e.DestinationVerificationReason
+	}
+	return ""
 }
 
 func execute(ctx context.Context, bin, pkgDir, home, tmp, work string, e Entry, runRe *regexp.Regexp, wc WaiverContext) (RunRecord, Classification) {

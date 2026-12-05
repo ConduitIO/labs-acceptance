@@ -20,6 +20,12 @@ type DenyEntry struct {
 	Guards string
 	// Cite is file:line locations in SDKSuiteFile at the suite's version.
 	Cite string
+	// AtMostOnce is non-empty when a skip of this test is inherent to a connector
+	// whose delivery is at-most-once (manifest delivery: at-most-once): it says
+	// why, with file:line cites at the suite's version. The test stays on the
+	// denylist and can never be waived; this field only lets the classifier
+	// label a connector that skips it as at-most-once instead of skipped.
+	AtMostOnce string
 }
 
 // WaivableEntry is one acceptance test that a reviewed waiver may name.
@@ -47,6 +53,18 @@ type SDKSuite struct {
 	Commit   string
 	Waivable []WaivableEntry
 	Denied   []DenyEntry
+	// AbsentSource and AbsentDestination are the exact skips the SDK emits for
+	// a connector without that side (skipIfNoSource, skipIfNoDestination).
+	AbsentSource, AbsentDestination AbsentSkip
+}
+
+// AbsentSkip is the t.Skip the SDK calls for a missing side: the source line
+// of the call inside skipIfNoSource or skipIfNoDestination, which `go test`
+// prints as "acceptance_testing.go:<Line>: <Message>", and the message.
+type AbsentSkip struct {
+	Line    int
+	Message string
+	Cite    string
 }
 
 func waivable(file string, lines [8]int) []WaivableEntry {
@@ -77,16 +95,23 @@ func waivable(file string, lines [8]int) []WaivableEntry {
 // add an entry with line citations, and add it to TestSDKSuitesAreCited.
 var SDKSuites = map[string]SDKSuite{
 	"v0.12.0": {
-		Version:  "v0.12.0",
-		Commit:   "ac960937b97a7b0015ab3d1b7fe5c3c1518aec80",
+		Version: "v0.12.0",
+		Commit:  "ac960937b97a7b0015ab3d1b7fe5c3c1518aec80",
+		AbsentSource: AbsentSkip{Line: 886, Message: "connector is missing the field NewSource",
+			Cite: "acceptance_testing.go:884 (skipIfNoSource), :886 (t.Skip); called by every TestSource_ test"},
+		AbsentDestination: AbsentSkip{Line: 892, Message: "connector is missing the field NewDestination",
+			Cite: "acceptance_testing.go:890 (skipIfNoDestination), :892 (t.Skip); called by every TestDestination_ test"},
 		Waivable: waivable(SDKSuiteFile, [8]int{506, 512, 545, 565, 580, 779, 799, 814}),
 		Denied: []DenyEntry{
 			{Name: "TestSource_Open_ResumeAtPositionSnapshot", Guards: "positions and resume, ack, no loss",
-				Cite: "acceptance_testing.go:615 (test), :633 (Ack of half the records), :646 (reopen at the last position), :664 (records equal, none missed)"},
+				Cite:       "acceptance_testing.go:615 (test), :633 (Ack of half the records), :646 (reopen at the last position), :664 (records equal, none missed)",
+				AtMostOnce: "resume needs the source to replay what follows the acked position, and core NATS keeps no message and the connector no position; the test writes records before any subscription exists (acceptance_testing.go:624), reopens at the last position (:646) and requires the rest (:664)"},
 			{Name: "TestSource_Open_ResumeAtPositionCDC", Guards: "positions and resume, ack, no loss",
-				Cite: "acceptance_testing.go:667 (test), :691 (Ack), :704 (reopen at the last position), :712 (records equal, none missed)"},
+				Cite:       "acceptance_testing.go:667 (test), :691 (Ack), :704 (reopen at the last position), :712 (records equal, none missed)",
+				AtMostOnce: "the same replay requirement: records written before any subscription exists (acceptance_testing.go:685), reopen at the last position (:704), the rest required (:712)"},
 			{Name: "TestSource_Read_Success", Guards: "no loss, unique positions",
-				Cite: "acceptance_testing.go:715 (test), :743 and :758 (positions unique), :744 and :759 (records equal), :920 (Teardown must succeed)"},
+				Cite:       "acceptance_testing.go:715 (test), :743 and :758 (positions unique), :744 and :759 (records equal), :920 (Teardown must succeed)",
+				AtMostOnce: "its snapshot subtest needs replay: 10 records are written before the source exists (acceptance_testing.go:731), the source opens listening from the beginning (:733) and all 10 are required (:741); a publish-subscribe source cannot see them. The cdc subtest (records written while the source runs, :749) needs no replay and does run when the skip is lifted (see README, At-most-once connectors)"},
 			{Name: "TestSource_Read_Timeout", Guards: "teardown of an opened source",
 				Cite: "acceptance_testing.go:763 (test), :767 (goroutine-leak check), :769 (openSource), :920 (Teardown must succeed)"},
 			{Name: "TestDestination_Write_Success", Guards: "no loss, write count equals acked count",
@@ -94,16 +119,23 @@ var SDKSuites = map[string]SDKSuite{
 		},
 	},
 	"v0.14.1": {
-		Version:  "v0.14.1",
-		Commit:   "8acb9a87bf645dfba79518b9172a12cfc063dea5",
+		Version: "v0.14.1",
+		Commit:  "8acb9a87bf645dfba79518b9172a12cfc063dea5",
+		AbsentSource: AbsentSkip{Line: 889, Message: "connector is missing the field NewSource",
+			Cite: "acceptance_testing.go:887 (skipIfNoSource), :889 (t.Skip); called by every TestSource_ test"},
+		AbsentDestination: AbsentSkip{Line: 895, Message: "connector is missing the field NewDestination",
+			Cite: "acceptance_testing.go:893 (skipIfNoDestination), :895 (t.Skip); called by every TestDestination_ test"},
 		Waivable: waivable(SDKSuiteFile, [8]int{506, 512, 545, 564, 579, 778, 797, 812}),
 		Denied: []DenyEntry{
 			{Name: "TestSource_Open_ResumeAtPositionSnapshot", Guards: "positions and resume, ack, no loss",
-				Cite: "acceptance_testing.go:614 (test), :632 (Ack of half the records), :645 (reopen at the last position), :663 (records equal, none missed)"},
+				Cite:       "acceptance_testing.go:614 (test), :632 (Ack of half the records), :645 (reopen at the last position), :663 (records equal, none missed)",
+				AtMostOnce: "resume needs the source to replay what follows the acked position, and core NATS keeps no message and the connector no position; the test writes records before any subscription exists (acceptance_testing.go:623), reopens at the last position (:645) and requires the rest (:663)"},
 			{Name: "TestSource_Open_ResumeAtPositionCDC", Guards: "positions and resume, ack, no loss",
-				Cite: "acceptance_testing.go:666 (test), :690 (Ack), :703 (reopen at the last position), :711 (records equal, none missed)"},
+				Cite:       "acceptance_testing.go:666 (test), :690 (Ack), :703 (reopen at the last position), :711 (records equal, none missed)",
+				AtMostOnce: "the same replay requirement: records written before any subscription exists (acceptance_testing.go:684), reopen at the last position (:703), the rest required (:711)"},
 			{Name: "TestSource_Read_Success", Guards: "no loss, unique positions",
-				Cite: "acceptance_testing.go:714 (test), :742 and :757 (positions unique), :743 and :758 (records equal), :923 (Teardown must succeed)"},
+				Cite:       "acceptance_testing.go:714 (test), :742 and :757 (positions unique), :743 and :758 (records equal), :923 (Teardown must succeed)",
+				AtMostOnce: "its snapshot subtest needs replay: 10 records are written before the source exists (acceptance_testing.go:730), the source opens listening from the beginning (:732) and all 10 are required (:740); a publish-subscribe source cannot see them. The cdc subtest (records written while the source runs, :748) needs no replay and does run when the skip is lifted (see README, At-most-once connectors)"},
 			{Name: "TestSource_Read_Timeout", Guards: "teardown of an opened source",
 				Cite: "acceptance_testing.go:762 (test), :766 (goroutine-leak check), :768 (openSource), :923 (Teardown must succeed)"},
 			{Name: "TestDestination_Write_Success", Guards: "no loss, write count equals acked count",
@@ -149,6 +181,44 @@ func CheckWaivable(sdkVersion, test string) (bool, string) {
 	return false, fmt.Sprintf("%q is not one of the %d waivable tests of conduit-connector-sdk %s (wrapper nodes, prefixes and unknown names are refused)", last, len(suite.Waivable), sdkVersion)
 }
 
+// inherentAtMostOnce returns the cited reason a skip of the denied test name is
+// inherent to an at-most-once connector, or "" when it is not.
+func (s SDKSuite) inherentAtMostOnce(name string) string {
+	for _, d := range s.Denied {
+		if d.Name == name {
+			return d.AtMostOnce
+		}
+	}
+	return ""
+}
+
+// siblingsRequired returns the denied tests that must have passed beside a
+// waived test: those on the waived test's side. The SDK skips the other side of
+// a source-only or destination-only connector (skipIfNoSource,
+// skipIfNoDestination), so a skipped test of the absent side is not evidence
+// against the suite instance. A waived test on neither side (the TestSpecifier_
+// tests) requires all of them.
+//
+// Cited: acceptance_testing.go skipIfNoSource and skipIfNoDestination, called
+// by every source and destination test (v0.12.0: functions at :884 and :890,
+// TestDestination_Write_Success at :850; v0.14.1: :887 and :893, :853).
+func (s SDKSuite) siblingsRequired(waivedLast string) []DenyEntry {
+	prefix := ""
+	switch {
+	case strings.HasPrefix(waivedLast, "TestSource_"):
+		prefix = "TestSource_"
+	case strings.HasPrefix(waivedLast, "TestDestination_"):
+		prefix = "TestDestination_"
+	}
+	var out []DenyEntry
+	for _, d := range s.Denied {
+		if strings.HasPrefix(d.Name, prefix) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 func (s SDKSuite) isSDKTest(name string) bool {
 	for _, w := range s.Waivable {
 		if w.Name == name {
@@ -161,4 +231,30 @@ func (s SDKSuite) isSDKTest(name string) bool {
 		}
 	}
 	return false
+}
+
+// sideTests returns the names of every acceptance test of one side
+// ("TestSource_" or "TestDestination_") of the suite.
+func (s SDKSuite) sideTests(prefix string) []string {
+	var out []string
+	for _, w := range s.Waivable {
+		if strings.HasPrefix(w.Name, prefix) {
+			out = append(out, w.Name)
+		}
+	}
+	for _, d := range s.Denied {
+		if strings.HasPrefix(d.Name, prefix) {
+			out = append(out, d.Name)
+		}
+	}
+	return out
+}
+
+// absent returns the tests and the exact skip of the side a one-sided
+// connector lacks: sides is the side it has (SidesSource or SidesDestination).
+func (s SDKSuite) absent(sides string) ([]string, AbsentSkip) {
+	if sides == SidesSource {
+		return s.sideTests("TestDestination_"), s.AbsentDestination
+	}
+	return s.sideTests("TestSource_"), s.AbsentSource
 }

@@ -7,5 +7,6 @@
 # internal/labsaccept/denylist.go.
 #
 # No waivers yet. conduit-connector-nats-pubsub skips three tests and all three are on the
-# denylist, so it has no waiver and stays unlisted.
+# denylist, so it has no waiver. Its manifest entry declares delivery: at-most-once, which
+# labels the three skips (see "At-most-once connectors" in README.md) and is not a waiver.
 []

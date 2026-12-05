@@ -75,13 +75,16 @@ type Result struct {
 	Runs            []RunRecord     `json:"runs"`
 	Tests           []TestResult    `json:"tests"`
 	Skips           []string        `json:"skips"`
-	Waived          []AppliedWaiver `json:"waived"`
-	FakeIndicators  []string        `json:"fake_indicators"`
-	BinarySHA256    string          `json:"binary_sha256"`
-	ImageDigests    []ImageDigest   `json:"image_digests"`
-	RunURL          string          `json:"run_url"`
-	RanAt           string          `json:"ran_at"`
-	RunnerVersion   string          `json:"runner_version"`
+	// SideAbsent lists skips of the side a manifest-declared one-sided connector
+	// lacks, each printed with the SDK's exact skip message. Not in Skips.
+	SideAbsent     []string        `json:"side_absent"`
+	Waived         []AppliedWaiver `json:"waived"`
+	FakeIndicators []string        `json:"fake_indicators"`
+	BinarySHA256   string          `json:"binary_sha256"`
+	ImageDigests   []ImageDigest   `json:"image_digests"`
+	RunURL         string          `json:"run_url"`
+	RanAt          string          `json:"ran_at"`
+	RunnerVersion  string          `json:"runner_version"`
 }
 
 // Sanitize makes s safe to print into Markdown or a log: printable ASCII only,
@@ -171,7 +174,7 @@ func (r Result) Validate(requireCIURL bool) error {
 	if r.BinarySHA256 != "" && !sha256Re.MatchString(r.BinarySHA256) {
 		add("binary_sha256 is not a sha256")
 	}
-	if (r.Outcome == OutcomePass || r.Outcome == OutcomePassWaived) && r.BinarySHA256 == "" {
+	if r.Outcome.passLike() && r.BinarySHA256 == "" {
 		add("a pass must carry the test binary hash")
 	}
 	if len(r.Tests) > MaxTests {
@@ -212,8 +215,22 @@ func (r Result) Validate(requireCIURL bool) error {
 		if len(r.Waived) == 0 {
 			add("a pass-waived must list the waivers that cover its skips and failures")
 		}
-	} else if len(r.Waived) > 0 {
-		add("only a pass-waived may list waived tests")
+	} else if r.Outcome != OutcomeAtMostOnce && len(r.Waived) > 0 {
+		add("only a pass-waived or at-most-once may list waived tests")
+	}
+	if r.Outcome == OutcomeAtMostOnce {
+		if len(r.Runs) < 2 {
+			add("an at-most-once needs two agreeing runs, got %d", len(r.Runs))
+		}
+		for _, run := range r.Runs {
+			if run.Outcome != OutcomeAtMostOnce {
+				add("an at-most-once cannot contain a run that is not at-most-once")
+				break
+			}
+		}
+		if r.System != SystemReal || len(r.FakeIndicators) > 0 {
+			add("an at-most-once cannot carry a non-real system or fake indicators")
+		}
 	}
 	if len(r.Waived) > MaxTests {
 		add("more than %d waived tests", MaxTests)
@@ -237,6 +254,15 @@ func (r Result) Validate(requireCIURL bool) error {
 		}
 		if ok, _ := CheckWaivable(r.SDKVersion, w.Test); !ok {
 			add("waived test %s is not waivable for SDK %s", Sanitize(w.Test), Sanitize(r.SDKVersion))
+			break
+		}
+	}
+	if len(r.SideAbsent) > MaxTests {
+		add("more than %d side-absent tests", MaxTests)
+	}
+	for _, n := range r.SideAbsent {
+		if len(n) > MaxString || final[n] != "skip" {
+			add("side-absent test %s does not appear in tests as a skip", Sanitize(n))
 			break
 		}
 	}
