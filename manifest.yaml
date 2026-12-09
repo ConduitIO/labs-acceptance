@@ -55,14 +55,13 @@
   compose_file: test/docker-compose.yml
   sides: source   # NewDestination is nil in connector.go
   timeout: 15m
-# db2 stays build-failed: go_ibm_db needs IBM's clidriver (a ~100 MB binary downloaded from IBM and wired through CGO_* flags),
-# which is neither an Ubuntu package nor something the runner should fetch for untrusted code. Needs a decision, not an apt entry.
 - repo: conduitio-labs/conduit-connector-db2
   commit: a489fa53222ff6c8467f4d59353cd89955d9a8fe
   suite: v1
   system: real
   services: compose
   compose_file: test/docker-compose.yml
+  unlisted: "needs vendor driver (IBM clidriver, not an apt package); Db2 CDC is routed to the Kafka Connect JAR host"   # DeVaris, 2026-12-09
   timeout: 30m
   env:
     DB2_CONNECTION: "HOSTNAME=localhost;DATABASE=testdb;PORT=50000;UID=DB2INST1;PWD=pwd"

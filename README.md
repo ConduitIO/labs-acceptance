@@ -24,7 +24,8 @@ per run and nothing else persists between runs.
    Otherwise `fake`.
 
 A connector whose only non-pass results are skips or failures covered by active, reviewed **waivers** is
-`pass-waived (N)`, never `pass` (see "Waivers"). Everything else is a non-pass: `fail`, `timeout`, `build-failed` (clone not at the pinned SHA, compile error, compose
+`pass-waived (N)`, never `pass` (see "Waivers"). `unlisted` is a decision in the manifest (`unlisted: <reason>`): the connector is not evaluated, nothing runs for it,
+and the page shows the reason. Everything else is a non-pass: `fail`, `timeout`, `build-failed` (clone not at the pinned SHA, compile error, compose
 failure), `needs-secrets`, `pending`, `infra-failed` (Docker unavailable, or a job produced no result). **Pending is
 pending, not passing**: suite `v2` and `service-container` entries are recorded `pending` until the runner supports
 them. **Only `pass` can ever be listed, and nothing is listable yet**: the integrity gate (an open data-integrity gap

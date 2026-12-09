@@ -12,7 +12,7 @@
     "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The pinned commit that was checked out and verified."},
     "suite": {"enum": ["v1", "v2"]},
     "system": {"enum": ["real", "fake"], "description": "As declared in the manifest. A pass or at-most-once requires real."},
-    "outcome": {"enum": ["data-integrity-open", "pass", "pass-waived", "at-most-once", "fail", "skipped", "no-test", "fake", "flaky", "needs-secrets", "build-failed", "timeout", "pending", "infra-failed"], "description": "data-integrity-open is assigned by the integrity gate, never by a run."},
+    "outcome": {"enum": ["data-integrity-open", "pass", "pass-waived", "at-most-once", "fail", "skipped", "no-test", "fake", "flaky", "needs-secrets", "build-failed", "timeout", "pending", "infra-failed", "unlisted"], "description": "data-integrity-open is assigned by the integrity gate, never by a run."},
     "reason": {"type": "string", "maxLength": 500},
     "sdk_version": {"type": "string", "description": "conduit-connector-sdk version in the pinned go.mod, or none."},
     "commons_version": {"type": "string"},

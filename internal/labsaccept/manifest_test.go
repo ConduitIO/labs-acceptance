@@ -157,3 +157,19 @@ func TestAptLint(t *testing.T) {
 		t.Fatal("an entry without apt got an install step")
 	}
 }
+
+func TestUnlistedEntry(t *testing.T) {
+	m, err := ParseManifest(strings.NewReader(goodEntry + "  unlisted: \"needs vendor driver (IBM clidriver, not an apt package); Db2 CDC is routed to the Kafka Connect JAR host\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, oc, why := m[0].Runnable()
+	if ok || oc != OutcomeUnlisted || !strings.Contains(why, "clidriver") {
+		t.Fatalf("Runnable = %v %s %q", ok, oc, why)
+	}
+	for name, v := range map[string]string{"non-ascii": "\"caf\u00e9\"", "too long": strings.Repeat("x", MaxString+1)} {
+		if _, err := ParseManifest(strings.NewReader(goodEntry + "  unlisted: " + v + "\n")); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
