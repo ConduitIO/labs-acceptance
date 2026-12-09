@@ -11,17 +11,17 @@
 # repositories and the manifest accepts only conduitio-labs repositories. The 29 labs Go repositories with no
 # acceptance test have no entry: there is nothing to run.
 #
-# Pilot (rabbitmq, nats-pubsub): two compose-based connectors, chosen because they exercise both ends of the
+# Pilot (rabbitmq, nats-pubsub; pins bumped to default-branch heads on 2026-12-09): two compose-based connectors, chosen because they exercise both ends of the
 # classifier (a clean pass, and a connector whose own test skips cases).
 - repo: conduitio-labs/conduit-connector-rabbitmq
-  commit: 5e22de7d885ddb3213c065e85e3eb9338ce8c6c4
+  commit: fc121738793c178a226fb015227b7d88c144e2c1
   suite: v1
   system: real
   services: compose
   compose_file: test/docker-compose.yml
   timeout: 15m
 - repo: conduitio-labs/conduit-connector-nats-pubsub
-  commit: bc90cf70afb5f1c43fa66ecb9234e4f28503e2f7
+  commit: 53f38b4070853702fcaa204d0f6bdbfa7fc15be6
   suite: v1
   system: real
   services: compose
