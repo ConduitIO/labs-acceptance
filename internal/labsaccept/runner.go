@@ -270,7 +270,7 @@ func execute(ctx context.Context, bin, pkgDir, home, tmp, work string, e Entry, 
 	cw := &capWriter{w: f, max: maxOutput, cancel: cancel}
 	cmd := exec.CommandContext(rctx, bin, "-test.v=test2json", "-test.count=1", "-test.run", e.RunPattern())
 	cmd.Dir = pkgDir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + tmp, "LANG=C.UTF-8"}
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + tmp, "LANG=C.UTF-8"}, e.EnvList()...)
 	cmd.Stdout, cmd.Stderr = cw, cw
 	killGroup(cmd)
 	runErr := cmd.Run()

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -101,6 +102,12 @@ type Entry struct {
 	// DestinationVerificationReason says why delivery cannot be observed, with a
 	// pointer to the code. Required with destination_verification.
 	DestinationVerificationReason string `yaml:"destination_verification_reason,omitempty"`
+	// Env is extra environment for the test binary: the address of the compose
+	// service the connector's own CI also hands its test. Values are public by
+	// construction (the manifest is a public file) and the matrix holds no secrets,
+	// so a value is never a credential for anything but the throwaway container.
+	// Keys are restricted by Lint so an entry cannot set the loader, Go or runner variables.
+	Env map[string]string `yaml:"env,omitempty"`
 }
 
 // Name is the repository name without the owner and the "conduit-connector-" prefix.
@@ -198,6 +205,7 @@ func (e Entry) Lint() []string {
 			p = append(p, fmt.Sprintf("timeout %q must be a Go duration in (0, %s]", e.Timeout, MaxTimeout))
 		}
 	}
+	p = append(p, lintEnv(e.Env)...)
 	switch e.Sides {
 	case "", SidesSource, SidesDestination:
 	default:
@@ -231,6 +239,66 @@ func (e Entry) Lint() []string {
 		p = append(p, fmt.Sprintf("delivery %q must be empty or %s", e.Delivery, DeliveryAtMostOnce))
 	}
 	return p
+}
+
+var (
+	envKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	// envValueRe is printable ASCII without control characters or newlines.
+	envValueRe = regexp.MustCompile(`^[\x20-\x7e]{1,256}$`)
+	// reservedEnvPrefixes and reservedEnvKeys are variables the runner owns or that
+	// change how a process is loaded or how Go builds; an entry may not set them.
+	reservedEnvPrefixes = []string{"GO", "LD_", "DYLD_", "GITHUB_", "ACTIONS_", "RUNNER_", "DOCKER_", "CGO_", "GIT_", "SSH_", "NODE_", "BASH_"}
+	reservedEnvKeys     = map[string]bool{"PATH": true, "HOME": true, "TMPDIR": true, "LANG": true, "IFS": true, "ENV": true, "SHELL": true, "USER": true, "PWD": true}
+)
+
+// MaxEnvVars bounds Entry.Env.
+const MaxEnvVars = 8
+
+func lintEnv(env map[string]string) []string {
+	var p []string
+	if len(env) > MaxEnvVars {
+		p = append(p, fmt.Sprintf("env has %d variables, at most %d", len(env), MaxEnvVars))
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		switch {
+		case !envKeyRe.MatchString(k):
+			p = append(p, fmt.Sprintf("env key %q must match %s", k, envKeyRe))
+		case reservedEnvKeys[k] || hasAnyPrefix(k, reservedEnvPrefixes):
+			p = append(p, fmt.Sprintf("env key %q is reserved for the runner", k))
+		}
+		if !envValueRe.MatchString(env[k]) {
+			p = append(p, fmt.Sprintf("env %s value must be 1 to 256 printable ASCII characters", k))
+		}
+	}
+	return p
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, x := range prefixes {
+		if strings.HasPrefix(s, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// EnvList renders the entry's env as sorted KEY=value pairs for a process environment.
+func (e Entry) EnvList() []string {
+	keys := make([]string, 0, len(e.Env))
+	for k := range e.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+e.Env[k])
+	}
+	return out
 }
 
 // Manifest is the ordered list of matrix entries.

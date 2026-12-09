@@ -73,3 +73,40 @@ func TestRunnable(t *testing.T) {
 		}
 	}
 }
+
+func TestEntryEnvLint(t *testing.T) {
+	ok := goodEntry + "  env:\n    ORACLE_URL: user=\"SYSTEM\" connectString=\"localhost:1521/FREEPDB1\"\n    CONNECTION_URI: mongodb://localhost:27017\n"
+	m, err := ParseManifest(strings.NewReader(ok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(m[0].EnvList(), "|"); got != "CONNECTION_URI=mongodb://localhost:27017|ORACLE_URL=user=\"SYSTEM\" connectString=\"localhost:1521/FREEPDB1\"" {
+		t.Fatalf("EnvList = %q", got)
+	}
+	for name, kv := range map[string]string{
+		"lower-case key":      "x: 1",
+		"PATH":                "PATH: /tmp/evil",
+		"loader":              "LD_PRELOAD: /tmp/x.so",
+		"go toolchain":        "GOFLAGS: -mod=mod",
+		"github":              "GITHUB_TOKEN: x",
+		"actions":             "ACTIONS_RUNTIME_TOKEN: x",
+		"newline in value":    "\"A\": \"x\\ny\"",
+		"empty value":         "A: \"\"",
+		"non-ascii value":     "A: \"é\"",
+		"value over 256":      "A: " + strings.Repeat("x", 257),
+		"key with dash":       "\"A-B\": x",
+		"key starts with num": "\"1A\": x",
+	} {
+		if _, err := ParseManifest(strings.NewReader(goodEntry + "  env:\n    " + kv + "\n")); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	var b strings.Builder
+	b.WriteString(goodEntry + "  env:\n")
+	for i := 0; i < MaxEnvVars+1; i++ {
+		b.WriteString("    K" + string(rune('A'+i)) + ": v\n")
+	}
+	if _, err := ParseManifest(strings.NewReader(b.String())); err == nil {
+		t.Error("more than MaxEnvVars accepted")
+	}
+}

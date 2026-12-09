@@ -227,3 +227,21 @@ func TestAggregate(t *testing.T) {
 		t.Error("summary does not state the integrity-gate limit")
 	}
 }
+
+// TestEntryEnvReachesTheTestBinary: a connector that skips without its service
+// address is skipped without the entry's env and passes with it, and nothing but
+// the entry's env is added.
+func TestEntryEnvReachesTheTestBinary(t *testing.T) {
+	base, heads := fixtureRepos(t)
+	t.Setenv("GITHUB_TOKEN", "secret")
+	e := Entry{Repo: "conduitio-labs/conduit-connector-envskip", Commit: heads["envskip"], Suite: SuiteV1, System: SystemReal, Services: ServicesNone}
+	res, err := RunEntry(context.Background(), e, RunOptions{BaseURL: base, AllowFileProtocol: true})
+	if err != nil || res.Outcome != OutcomeSkipped {
+		t.Fatalf("without env: %v %s (%s), want skipped", err, res.Outcome, res.Reason)
+	}
+	e.Env = map[string]string{"FIXTURE_ADDR": "localhost:1"}
+	res, err = RunEntry(context.Background(), e, RunOptions{BaseURL: base, AllowFileProtocol: true})
+	if err != nil || res.Outcome != OutcomePass {
+		t.Fatalf("with env: %v %s (%s), want pass", err, res.Outcome, res.Reason)
+	}
+}
