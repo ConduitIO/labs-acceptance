@@ -2,3 +2,6 @@
 /waivers.yaml   @devarismeroxa
 /manifest.yaml  @devarismeroxa
 /.github/       @devarismeroxa
+# AllowedApt (manifest.go) names the packages installed as root on the runner before connector code; the comment on it
+# says a change is reviewed by the owner, so the file is owned.
+/internal/labsaccept/manifest.go  @devarismeroxa
