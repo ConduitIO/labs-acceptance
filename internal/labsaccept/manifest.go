@@ -113,6 +113,9 @@ type Entry struct {
 	// DestinationVerificationReason says why delivery cannot be observed, with a
 	// pointer to the code. Required with destination_verification.
 	DestinationVerificationReason string `yaml:"destination_verification_reason,omitempty"`
+	// Unlisted, when set, is a decision that the connector is not evaluated and not listed, and why. The entry
+	// stays in the manifest so the page shows the reason instead of a build failure; the matrix runs nothing for it.
+	Unlisted string `yaml:"unlisted,omitempty"`
 	// Env is extra environment for the test binary: the address of the compose
 	// service the connector's own CI also hands its test. Values are public by
 	// construction (the manifest is a public file) and the matrix holds no secrets,
@@ -159,6 +162,8 @@ func (e Entry) TimeoutDuration() time.Duration {
 // the outcome and reason that is recorded instead. Nothing here is a pass.
 func (e Entry) Runnable() (bool, Outcome, string) {
 	switch {
+	case e.Unlisted != "":
+		return false, OutcomeUnlisted, e.Unlisted
 	case e.Services == ServicesSecrets:
 		return false, OutcomeNeedsSecrets, "needs credentials; the matrix holds none and never will"
 	case e.Suite == SuiteV2:
@@ -234,6 +239,9 @@ func (e Entry) Lint() []string {
 		if err != nil || d <= 0 || d > MaxTimeout {
 			p = append(p, fmt.Sprintf("timeout %q must be a Go duration in (0, %s]", e.Timeout, MaxTimeout))
 		}
+	}
+	if e.Unlisted != "" && (len(e.Unlisted) > MaxString || !printableASCII(e.Unlisted)) {
+		p = append(p, fmt.Sprintf("unlisted reason must be printable ASCII of at most %d bytes", MaxString))
 	}
 	p = append(p, lintEnv(e.Env)...)
 	switch e.Sides {
@@ -390,4 +398,13 @@ func (m Manifest) Find(repo string) (Entry, bool) {
 		}
 	}
 	return Entry{}, false
+}
+
+func printableASCII(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r > 0x7e {
+			return false
+		}
+	}
+	return true
 }

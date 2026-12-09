@@ -34,12 +34,15 @@ const (
 	OutcomePending      Outcome = "pending"
 	OutcomeInfraFail    Outcome = "infra-failed"
 	OutcomeIntegrity    Outcome = "data-integrity-open"
+	// OutcomeUnlisted is a decision, not a result: the manifest says the connector is not evaluated and not
+	// listed, and why. It is never produced by a run and never listable.
+	OutcomeUnlisted Outcome = "unlisted"
 )
 
 // AllOutcomes is the closed set, in display order.
 var AllOutcomes = []Outcome{
 	OutcomeIntegrity, OutcomePass, OutcomePassWaived, OutcomeAtMostOnce, OutcomeFail, OutcomeSkipped, OutcomeNoTest, OutcomeFake,
-	OutcomeFlaky, OutcomeNeedsSecrets, OutcomeBuildFail, OutcomeTimeout, OutcomePending, OutcomeInfraFail,
+	OutcomeFlaky, OutcomeNeedsSecrets, OutcomeBuildFail, OutcomeTimeout, OutcomePending, OutcomeInfraFail, OutcomeUnlisted,
 }
 
 // passLike reports whether o is an outcome that needs the same repeatability
