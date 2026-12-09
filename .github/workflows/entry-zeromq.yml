@@ -57,6 +57,8 @@ jobs:
         run: go run ./cmd/labsaccept lint --manifest manifest.yaml
       - name: build the runner
         run: go build -o "$RUNNER_TEMP/labsaccept" ./cmd/labsaccept
+      - name: install the build libraries the entry declares
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libsodium-dev libzmq3-dev pkg-config
       - name: snapshot processes and containers
         run: '"$RUNNER_TEMP/labsaccept" sandbox snapshot --file "$RUNNER_TEMP/sandbox-snapshot.json"'
       - name: run the acceptance suite

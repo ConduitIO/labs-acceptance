@@ -130,3 +130,30 @@ func TestComposeServicesLint(t *testing.T) {
 		}
 	}
 }
+
+func TestAptLint(t *testing.T) {
+	if _, err := ParseManifest(strings.NewReader(goodEntry + "  apt: [libsodium-dev, libzmq3-dev]\n")); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]string{
+		"not allowlisted": "[curl]",
+		"shell syntax":    "[\"libsodium-dev; rm -rf /\"]",
+		"flag":            "[\"--allow-unauthenticated\"]",
+		"url":             "[\"https://evil/x.deb\"]",
+	} {
+		if _, err := ParseManifest(strings.NewReader(goodEntry + "  apt: " + v + "\n")); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	e := Entry{Repo: "conduitio-labs/conduit-connector-x", Apt: []string{"libsodium-dev", "pkg-config"}}
+	w := RenderEntryWorkflow(e)
+	if !strings.Contains(w, "sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libsodium-dev pkg-config\n") {
+		t.Fatal("the install step is missing")
+	}
+	if strings.Index(w, "apt-get") > strings.Index(w, "snapshot processes") || strings.Index(w, "apt-get") > strings.Index(w, "run the acceptance suite") {
+		t.Fatal("packages must be installed before the snapshot and before any connector code")
+	}
+	if strings.Contains(RenderEntryWorkflow(Entry{Repo: e.Repo}), "apt-get") {
+		t.Fatal("an entry without apt got an install step")
+	}
+}
