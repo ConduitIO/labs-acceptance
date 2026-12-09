@@ -73,3 +73,60 @@ func TestRunnable(t *testing.T) {
 		}
 	}
 }
+
+func TestEntryEnvLint(t *testing.T) {
+	ok := goodEntry + "  env:\n    ORACLE_URL: user=\"SYSTEM\" connectString=\"localhost:1521/FREEPDB1\"\n    CONNECTION_URI: mongodb://localhost:27017\n"
+	m, err := ParseManifest(strings.NewReader(ok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(m[0].EnvList(), "|"); got != "CONNECTION_URI=mongodb://localhost:27017|ORACLE_URL=user=\"SYSTEM\" connectString=\"localhost:1521/FREEPDB1\"" {
+		t.Fatalf("EnvList = %q", got)
+	}
+	for name, kv := range map[string]string{
+		"lower-case key":      "x: 1",
+		"PATH":                "PATH: /tmp/evil",
+		"loader":              "LD_PRELOAD: /tmp/x.so",
+		"go toolchain":        "GOFLAGS: -mod=mod",
+		"github":              "GITHUB_TOKEN: x",
+		"actions":             "ACTIONS_RUNTIME_TOKEN: x",
+		"newline in value":    "\"A\": \"x\\ny\"",
+		"empty value":         "A: \"\"",
+		"non-ascii value":     "A: \"é\"",
+		"value over 256":      "A: " + strings.Repeat("x", 257),
+		"key with dash":       "\"A-B\": x",
+		"key starts with num": "\"1A\": x",
+	} {
+		if _, err := ParseManifest(strings.NewReader(goodEntry + "  env:\n    " + kv + "\n")); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	var b strings.Builder
+	b.WriteString(goodEntry + "  env:\n")
+	for i := 0; i < MaxEnvVars+1; i++ {
+		b.WriteString("    K" + string(rune('A'+i)) + ": v\n")
+	}
+	if _, err := ParseManifest(strings.NewReader(b.String())); err == nil {
+		t.Error("more than MaxEnvVars accepted")
+	}
+}
+
+func TestComposeServicesLint(t *testing.T) {
+	ok := goodEntry + "  compose_services: [pulsar, pulsar_tls-2]\n"
+	m, err := ParseManifest(strings.NewReader(ok))
+	if err != nil || len(m[0].ComposeServices) != 2 {
+		t.Fatalf("good compose_services refused: %v", err)
+	}
+	for name, doc := range map[string]string{
+		"flag-shaped":     goodEntry + "  compose_services: [\"--build\"]\n",
+		"upper case":      goodEntry + "  compose_services: [Pulsar]\n",
+		"with a space":    goodEntry + "  compose_services: [\"a b\"]\n",
+		"no compose":      strings.Replace(goodEntry, "services: compose\n  compose_file: test/docker-compose.yml\n", "services: none\n", 1) + "  compose_services: [a]\n",
+		"too many":        goodEntry + "  compose_services: [a, b, c, d, e, f, g, h, i]\n",
+		"too long a name": goodEntry + "  compose_services: [" + strings.Repeat("a", 65) + "]\n",
+	} {
+		if _, err := ParseManifest(strings.NewReader(doc)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

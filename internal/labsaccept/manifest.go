@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -56,6 +57,8 @@ var (
 	alternativeRe = regexp.MustCompile(`^https://github\.com/(ConduitIO|conduitio-labs)/[A-Za-z0-9._-]{1,100}$`)
 	repoRe        = regexp.MustCompile(`^conduitio-labs/conduit-connector-[a-z0-9][a-z0-9-]*$`)
 	commitRe      = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// composeServiceRe is a compose service name; it cannot start with "-", so it is never read as a flag.
+	composeServiceRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 )
 
 // Entry is one labs repository in the matrix. A repository enters the matrix,
@@ -75,6 +78,11 @@ type Entry struct {
 	Services string `yaml:"services"`
 	// ComposeFile is the compose file in the repository, required when Services is compose.
 	ComposeFile string `yaml:"compose_file,omitempty"`
+	// ComposeServices limits `docker compose up` to the named services, as the
+	// connector's own Makefile does when its compose file holds services that
+	// cannot run together (for example two that bind the same host port). Empty
+	// means every service. Only valid with services: compose.
+	ComposeServices []string `yaml:"compose_services,omitempty"`
 	// Package is the Go package directory holding the acceptance test. Default ".".
 	Package string `yaml:"package,omitempty"`
 	// Run is a regexp over top-level test names selecting the acceptance tests. Default "^TestAcceptance".
@@ -101,6 +109,12 @@ type Entry struct {
 	// DestinationVerificationReason says why delivery cannot be observed, with a
 	// pointer to the code. Required with destination_verification.
 	DestinationVerificationReason string `yaml:"destination_verification_reason,omitempty"`
+	// Env is extra environment for the test binary: the address of the compose
+	// service the connector's own CI also hands its test. Values are public by
+	// construction (the manifest is a public file) and the matrix holds no secrets,
+	// so a value is never a credential for anything but the throwaway container.
+	// Keys are restricted by Lint so an entry cannot set the loader, Go or runner variables.
+	Env map[string]string `yaml:"env,omitempty"`
 }
 
 // Name is the repository name without the owner and the "conduit-connector-" prefix.
@@ -186,6 +200,17 @@ func (e Entry) Lint() []string {
 	default:
 		p = append(p, fmt.Sprintf("services %q must be compose, service-container, none or secrets", e.Services))
 	}
+	if len(e.ComposeServices) > 0 && e.Services != ServicesCompose {
+		p = append(p, "compose_services is only valid with services: compose")
+	}
+	if len(e.ComposeServices) > MaxEnvVars {
+		p = append(p, fmt.Sprintf("compose_services has %d names, at most %d", len(e.ComposeServices), MaxEnvVars))
+	}
+	for _, sv := range e.ComposeServices {
+		if !composeServiceRe.MatchString(sv) {
+			p = append(p, fmt.Sprintf("compose_services name %q must match %s", sv, composeServiceRe))
+		}
+	}
 	if e.Package != "" && !safeRelPath(e.Package) {
 		p = append(p, fmt.Sprintf("package %q must be a relative path inside the repository", e.Package))
 	}
@@ -198,6 +223,7 @@ func (e Entry) Lint() []string {
 			p = append(p, fmt.Sprintf("timeout %q must be a Go duration in (0, %s]", e.Timeout, MaxTimeout))
 		}
 	}
+	p = append(p, lintEnv(e.Env)...)
 	switch e.Sides {
 	case "", SidesSource, SidesDestination:
 	default:
@@ -231,6 +257,66 @@ func (e Entry) Lint() []string {
 		p = append(p, fmt.Sprintf("delivery %q must be empty or %s", e.Delivery, DeliveryAtMostOnce))
 	}
 	return p
+}
+
+var (
+	envKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	// envValueRe is printable ASCII without control characters or newlines.
+	envValueRe = regexp.MustCompile(`^[\x20-\x7e]{1,256}$`)
+	// reservedEnvPrefixes and reservedEnvKeys are variables the runner owns or that
+	// change how a process is loaded or how Go builds; an entry may not set them.
+	reservedEnvPrefixes = []string{"GO", "LD_", "DYLD_", "GITHUB_", "ACTIONS_", "RUNNER_", "DOCKER_", "CGO_", "GIT_", "SSH_", "NODE_", "BASH_"}
+	reservedEnvKeys     = map[string]bool{"PATH": true, "HOME": true, "TMPDIR": true, "LANG": true, "IFS": true, "ENV": true, "SHELL": true, "USER": true, "PWD": true}
+)
+
+// MaxEnvVars bounds Entry.Env.
+const MaxEnvVars = 8
+
+func lintEnv(env map[string]string) []string {
+	var p []string
+	if len(env) > MaxEnvVars {
+		p = append(p, fmt.Sprintf("env has %d variables, at most %d", len(env), MaxEnvVars))
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		switch {
+		case !envKeyRe.MatchString(k):
+			p = append(p, fmt.Sprintf("env key %q must match %s", k, envKeyRe))
+		case reservedEnvKeys[k] || hasAnyPrefix(k, reservedEnvPrefixes):
+			p = append(p, fmt.Sprintf("env key %q is reserved for the runner", k))
+		}
+		if !envValueRe.MatchString(env[k]) {
+			p = append(p, fmt.Sprintf("env %s value must be 1 to 256 printable ASCII characters", k))
+		}
+	}
+	return p
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, x := range prefixes {
+		if strings.HasPrefix(s, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// EnvList renders the entry's env as sorted KEY=value pairs for a process environment.
+func (e Entry) EnvList() []string {
+	keys := make([]string, 0, len(e.Env))
+	for k := range e.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+e.Env[k])
+	}
+	return out
 }
 
 // Manifest is the ordered list of matrix entries.

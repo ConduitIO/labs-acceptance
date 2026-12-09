@@ -76,7 +76,20 @@ compose services. `aggregate` joins them into `matrix.json` plus a Markdown job 
   sides: source                                      # optional: source | destination, a declared one-sided connector
   destination_verification: none                     # optional: the destination test cannot observe delivery
   destination_verification_reason: why, with a pointer to the code   # required with destination_verification
+  compose_services: [pulsar]                         # optional, at most 8: start only these compose services
+  env:                                               # optional, at most 8: extra environment for the test binary
+    VITESS_ADDRESS: localhost:33575
 ```
+
+`compose_services` is what a connector's own Makefile does when its compose file holds services that cannot run
+together (pulsar and pulsar-tls both bind host port 8080): `docker compose up` gets those names and nothing else.
+
+`env` carries the address of the compose service, the value the connector's own CI hands its test; a connector that
+skips when the variable is unset would otherwise be `skipped` for a reason that is the runner's, not the
+connector's. The manifest is public and the matrix holds no secrets, so a value is never a credential for anything but
+the throwaway container. Keys must match `^[A-Z][A-Z0-9_]{0,63}$` and may not be `PATH`, `HOME`, `TMPDIR`, `LANG`,
+or start with `GO`, `LD_`, `DYLD_`, `GITHUB_`, `ACTIONS_`, `RUNNER_`, `DOCKER_`, `CGO_`, `GIT_`, `SSH_`; values are
+1 to 256 printable ASCII characters. The runner adds nothing else to the test binary's environment.
 
 A repository enters the matrix, or its commit changes, only by a PR editing this file.
 

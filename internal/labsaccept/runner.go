@@ -179,8 +179,8 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 		defer composeDown(o, cf)
 		o.Logf("compose up %s", o.ComposeProject)
 		uctx, ucancel := context.WithTimeout(ctx, 12*time.Minute)
-		out, err := runCmd(uctx, filepath.Dir(cf), dockerEnvironment(), 1<<20, "docker", "compose", "-p", o.ComposeProject, "-f", cf,
-			"up", "--quiet-pull", "-d", "--wait", "--wait-timeout", "600")
+		upArgs := append([]string{"compose", "-p", o.ComposeProject, "-f", cf, "up", "--quiet-pull", "-d", "--wait", "--wait-timeout", "600"}, e.ComposeServices...)
+		out, err := runCmd(uctx, filepath.Dir(cf), dockerEnvironment(), 1<<20, "docker", upArgs...)
 		ucancel()
 		if err != nil {
 			return fail(OutcomeBuildFail, "services failed to start: %s", firstLine(out, err))
@@ -270,7 +270,7 @@ func execute(ctx context.Context, bin, pkgDir, home, tmp, work string, e Entry, 
 	cw := &capWriter{w: f, max: maxOutput, cancel: cancel}
 	cmd := exec.CommandContext(rctx, bin, "-test.v=test2json", "-test.count=1", "-test.run", e.RunPattern())
 	cmd.Dir = pkgDir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + tmp, "LANG=C.UTF-8"}
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + tmp, "LANG=C.UTF-8"}, e.EnvList()...)
 	cmd.Stdout, cmd.Stderr = cw, cw
 	killGroup(cmd)
 	runErr := cmd.Run()

@@ -192,7 +192,13 @@ func TestEntryRunLintRejectsViolations(t *testing.T) {
 	e := m[0]
 	good := RenderEntryWorkflow(e)
 	name := EntryWorkflowName(e)
-	if p := lintEntryRuns(map[string][]byte{name: []byte(good), EntryWorkflowName(m[1]): []byte(RenderEntryWorkflow(m[1]))}, m); len(p) != 0 {
+	generated := map[string][]byte{}
+	for _, x := range m {
+		if ok, _, _ := x.Runnable(); ok {
+			generated[EntryWorkflowName(x)] = []byte(RenderEntryWorkflow(x))
+		}
+	}
+	if p := lintEntryRuns(generated, m); len(p) != 0 {
 		t.Fatalf("generated workflows rejected: %v", p)
 	}
 	for label, repl := range map[string][2]string{
@@ -215,20 +221,41 @@ func TestEntryRunLintRejectsViolations(t *testing.T) {
 			if doc == good {
 				t.Fatal("replacement did not apply")
 			}
-			if p := lintEntryRuns(map[string][]byte{name: []byte(doc), EntryWorkflowName(m[1]): []byte(RenderEntryWorkflow(m[1]))}, m); len(p) == 0 {
+			if p := lintEntryRuns(with(generated, name, doc), m); len(p) == 0 {
 				t.Fatal("violation not detected")
 			}
 		})
 	}
 	t.Run("missing workflow for a runnable entry", func(t *testing.T) {
-		if p := lintEntryRuns(map[string][]byte{name: []byte(good)}, m); len(p) == 0 {
+		if p := lintEntryRuns(without(generated, EntryWorkflowName(m[1])), m); len(p) == 0 {
 			t.Fatal("not detected")
 		}
 	})
 	t.Run("suite in a shared workflow", func(t *testing.T) {
 		shared := strings.Replace(good, "name: entry-"+e.Name(), "name: matrix", 1)
-		if p := lintEntryRuns(map[string][]byte{"matrix.yml": []byte(shared), EntryWorkflowName(m[1]): []byte(RenderEntryWorkflow(m[1]))}, m); len(p) == 0 {
+		if p := lintEntryRuns(with(without(generated, name), "matrix.yml", shared), m); len(p) == 0 {
 			t.Fatal("not detected")
 		}
 	})
+}
+
+// with returns a copy of files with name set to doc.
+func with(files map[string][]byte, name, doc string) map[string][]byte {
+	c := map[string][]byte{}
+	for k, v := range files {
+		c[k] = v
+	}
+	c[name] = []byte(doc)
+	return c
+}
+
+// without returns a copy of files with name removed.
+func without(files map[string][]byte, name string) map[string][]byte {
+	c := map[string][]byte{}
+	for k, v := range files {
+		if k != name {
+			c[k] = v
+		}
+	}
+	return c
 }
