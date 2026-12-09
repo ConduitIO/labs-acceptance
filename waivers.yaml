@@ -6,7 +6,31 @@
 # a connector on an SDK version with no cited list can have no waiver: see
 # internal/labsaccept/denylist.go.
 #
-# No waivers yet. conduit-connector-nats-pubsub skips three tests and all three are on the
-# denylist, so it has no waiver. Its manifest entry declares delivery: at-most-once, which
-# labels the three skips (see "At-most-once connectors" in README.md) and is not a waiver.
-[]
+# Waivers for connectors whose own acceptance test skips specification, parameter or Configure cases, each with
+# a tracking issue in the connector's repository. Only waivable tests of the connector's SDK version are accepted
+# (denylist.go); the skips of resume, read, write and teardown tests in azure-storage, sqs and sftp are never waived
+# and keep those connectors `skipped`. Entries expire; renewing one is a reviewed change.
+- connector: conduitio-labs/conduit-connector-neo4j
+  sha: 8570cca990a20ad786c6bf058c3a57d5f4ba74b3
+  test: TestAcceptance/TestDestination_Configure_RequiredParams
+  reason: The connector's acceptance test skips every *_Configure_RequiredParams case with no recorded reason.
+  issue: https://github.com/conduitio-labs/conduit-connector-neo4j/issues/137
+  expires: 2027-03-01
+- connector: conduitio-labs/conduit-connector-pulsar
+  sha: 10999cefc25831881e806e9cbdc826adfc313b0a
+  test: TestAcceptance/TestDestination_Configure_RequiredParams
+  reason: The connector's acceptance test skips every *_Configure_RequiredParams case with no recorded reason.
+  issue: https://github.com/conduitio-labs/conduit-connector-pulsar/issues/93
+  expires: 2027-03-01
+- connector: conduitio-labs/conduit-connector-neo4j
+  sha: 8570cca990a20ad786c6bf058c3a57d5f4ba74b3
+  test: TestAcceptance/TestSource_Configure_RequiredParams
+  reason: The connector's acceptance test skips every *_Configure_RequiredParams case with no recorded reason.
+  issue: https://github.com/conduitio-labs/conduit-connector-neo4j/issues/137
+  expires: 2027-03-01
+- connector: conduitio-labs/conduit-connector-pulsar
+  sha: 10999cefc25831881e806e9cbdc826adfc313b0a
+  test: TestAcceptance/TestSource_Configure_RequiredParams
+  reason: The connector's acceptance test skips every *_Configure_RequiredParams case with no recorded reason.
+  issue: https://github.com/conduitio-labs/conduit-connector-pulsar/issues/93
+  expires: 2027-03-01

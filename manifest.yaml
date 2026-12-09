@@ -53,6 +53,7 @@
   system: real
   services: compose
   compose_file: test/docker-compose.yml
+  sides: source   # NewDestination is nil in connector.go
   timeout: 15m
 - repo: conduitio-labs/conduit-connector-db2
   commit: a489fa53222ff6c8467f4d59353cd89955d9a8fe
@@ -76,6 +77,7 @@
   system: real
   services: compose
   compose_file: test/docker-compose.yml
+  sides: destination   # NewSource is nil in connector.go
   timeout: 15m
 - repo: conduitio-labs/conduit-connector-mongo
   commit: c2a6baee37b7f83b29ec987dabde2675de33d8ef
