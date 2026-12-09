@@ -81,6 +81,10 @@ compose services. `aggregate` joins them into `matrix.json` plus a Markdown job 
     VITESS_ADDRESS: localhost:33575
 ```
 
+`apt` names Debian packages the connector's cgo build needs on the runner. Only names in `AllowedApt`
+(`internal/labsaccept/manifest.go`) are accepted, and the generated workflow installs exactly that list in a step before
+any connector code runs. Adding a name is a reviewed change to that file.
+
 `compose_services` is what a connector's own Makefile does when its compose file holds services that cannot run
 together (pulsar and pulsar-tls both bind host port 8080): `docker compose up` gets those names and nothing else.
 

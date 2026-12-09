@@ -54,6 +54,8 @@
   services: compose
   compose_file: test/docker-compose.yml
   timeout: 15m
+# db2 stays build-failed: go_ibm_db needs IBM's clidriver (a ~100 MB binary downloaded from IBM and wired through CGO_* flags),
+# which is neither an Ubuntu package nor something the runner should fetch for untrusted code. Needs a decision, not an apt entry.
 - repo: conduitio-labs/conduit-connector-db2
   commit: a489fa53222ff6c8467f4d59353cd89955d9a8fe
   suite: v1
@@ -139,6 +141,7 @@
   system: real
   services: compose
   compose_file: test/docker-compose.yml
+  apt: [libsodium-dev, libzmq3-dev, pkg-config]   # cgo: the zmq binding links libzmq and libsodium
   timeout: 15m
 
 # Needs credentials the matrix does not hold and never will. Recorded so the page lists them, with the reason.

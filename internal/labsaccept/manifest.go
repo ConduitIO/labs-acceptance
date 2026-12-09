@@ -83,6 +83,10 @@ type Entry struct {
 	// cannot run together (for example two that bind the same host port). Empty
 	// means every service. Only valid with services: compose.
 	ComposeServices []string `yaml:"compose_services,omitempty"`
+	// Apt lists Debian packages the connector's build needs on the runner (cgo
+	// headers and libraries). Each name must be in AllowedApt; the generated
+	// workflow installs exactly that list before any connector code runs.
+	Apt []string `yaml:"apt,omitempty"`
 	// Package is the Go package directory holding the acceptance test. Default ".".
 	Package string `yaml:"package,omitempty"`
 	// Run is a regexp over top-level test names selecting the acceptance tests. Default "^TestAcceptance".
@@ -200,6 +204,14 @@ func (e Entry) Lint() []string {
 	default:
 		p = append(p, fmt.Sprintf("services %q must be compose, service-container, none or secrets", e.Services))
 	}
+	for _, a := range e.Apt {
+		if !AllowedApt[a] {
+			p = append(p, fmt.Sprintf("apt package %q is not in the allowlist (internal/labsaccept/manifest.go AllowedApt)", a))
+		}
+	}
+	if len(e.Apt) > MaxEnvVars {
+		p = append(p, fmt.Sprintf("apt has %d names, at most %d", len(e.Apt), MaxEnvVars))
+	}
 	if len(e.ComposeServices) > 0 && e.Services != ServicesCompose {
 		p = append(p, "compose_services is only valid with services: compose")
 	}
@@ -268,6 +280,13 @@ var (
 	reservedEnvPrefixes = []string{"GO", "LD_", "DYLD_", "GITHUB_", "ACTIONS_", "RUNNER_", "DOCKER_", "CGO_", "GIT_", "SSH_", "NODE_", "BASH_"}
 	reservedEnvKeys     = map[string]bool{"PATH": true, "HOME": true, "TMPDIR": true, "LANG": true, "IFS": true, "ENV": true, "SHELL": true, "USER": true, "PWD": true}
 )
+
+// AllowedApt is every package a manifest entry may ask the runner to install,
+// each a development package of a C library a labs connector links through cgo.
+// Adding a name is a reviewed change to this file (CODEOWNERS covers it with the
+// runner): a package's install scripts run as root on the runner before the
+// connector's code, so the list stays short and names only Ubuntu archive packages.
+var AllowedApt = map[string]bool{"libsodium-dev": true, "libzmq3-dev": true, "pkg-config": true}
 
 // MaxEnvVars bounds Entry.Env.
 const MaxEnvVars = 8

@@ -24,7 +24,12 @@ func RenderEntryWorkflow(e Entry) string {
 	name := e.Name()
 	sum := sha256.Sum256([]byte(e.Repo))
 	minute := int(sum[0]) % 60
-	r := strings.NewReplacer("@NAME@", name, "@REPO@", e.Repo, "@MIN@", fmt.Sprint(minute))
+	apt := ""
+	if len(e.Apt) > 0 {
+		// The names passed lint (AllowedApt), so none can carry shell syntax.
+		apt = "      - name: install the build libraries the entry declares\n        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends " + strings.Join(e.Apt, " ") + "\n"
+	}
+	r := strings.NewReplacer("@NAME@", name, "@REPO@", e.Repo, "@MIN@", fmt.Sprint(minute), "@APT@", apt)
 	return r.Replace(entryTemplate)
 }
 
@@ -111,7 +116,7 @@ jobs:
         run: go run ./cmd/labsaccept lint --manifest manifest.yaml
       - name: build the runner
         run: go build -o "$RUNNER_TEMP/labsaccept" ./cmd/labsaccept
-      - name: snapshot processes and containers
+@APT@      - name: snapshot processes and containers
         run: '"$RUNNER_TEMP/labsaccept" sandbox snapshot --file "$RUNNER_TEMP/sandbox-snapshot.json"'
       - name: run the acceptance suite
         env:
