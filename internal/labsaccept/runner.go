@@ -179,8 +179,8 @@ func RunEntry(ctx context.Context, e Entry, o RunOptions) (Result, error) {
 		defer composeDown(o, cf)
 		o.Logf("compose up %s", o.ComposeProject)
 		uctx, ucancel := context.WithTimeout(ctx, 12*time.Minute)
-		out, err := runCmd(uctx, filepath.Dir(cf), dockerEnvironment(), 1<<20, "docker", "compose", "-p", o.ComposeProject, "-f", cf,
-			"up", "--quiet-pull", "-d", "--wait", "--wait-timeout", "600")
+		upArgs := append([]string{"compose", "-p", o.ComposeProject, "-f", cf, "up", "--quiet-pull", "-d", "--wait", "--wait-timeout", "600"}, e.ComposeServices...)
+		out, err := runCmd(uctx, filepath.Dir(cf), dockerEnvironment(), 1<<20, "docker", upArgs...)
 		ucancel()
 		if err != nil {
 			return fail(OutcomeBuildFail, "services failed to start: %s", firstLine(out, err))

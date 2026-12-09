@@ -110,3 +110,23 @@ func TestEntryEnvLint(t *testing.T) {
 		t.Error("more than MaxEnvVars accepted")
 	}
 }
+
+func TestComposeServicesLint(t *testing.T) {
+	ok := goodEntry + "  compose_services: [pulsar, pulsar_tls-2]\n"
+	m, err := ParseManifest(strings.NewReader(ok))
+	if err != nil || len(m[0].ComposeServices) != 2 {
+		t.Fatalf("good compose_services refused: %v", err)
+	}
+	for name, doc := range map[string]string{
+		"flag-shaped":     goodEntry + "  compose_services: [\"--build\"]\n",
+		"upper case":      goodEntry + "  compose_services: [Pulsar]\n",
+		"with a space":    goodEntry + "  compose_services: [\"a b\"]\n",
+		"no compose":      strings.Replace(goodEntry, "services: compose\n  compose_file: test/docker-compose.yml\n", "services: none\n", 1) + "  compose_services: [a]\n",
+		"too many":        goodEntry + "  compose_services: [a, b, c, d, e, f, g, h, i]\n",
+		"too long a name": goodEntry + "  compose_services: [" + strings.Repeat("a", 65) + "]\n",
+	} {
+		if _, err := ParseManifest(strings.NewReader(doc)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

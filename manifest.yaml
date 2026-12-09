@@ -108,6 +108,7 @@
   system: real
   services: compose
   compose_file: test/docker-compose.yml
+  compose_services: [pulsar]   # the Makefile starts pulsar only; pulsar-tls binds the same host port 8080
   timeout: 15m
 - repo: conduitio-labs/conduit-connector-sftp
   commit: 260229c0bdce1c526942bd42bdb76d72dba7b005

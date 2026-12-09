@@ -57,6 +57,8 @@ var (
 	alternativeRe = regexp.MustCompile(`^https://github\.com/(ConduitIO|conduitio-labs)/[A-Za-z0-9._-]{1,100}$`)
 	repoRe        = regexp.MustCompile(`^conduitio-labs/conduit-connector-[a-z0-9][a-z0-9-]*$`)
 	commitRe      = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// composeServiceRe is a compose service name; it cannot start with "-", so it is never read as a flag.
+	composeServiceRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 )
 
 // Entry is one labs repository in the matrix. A repository enters the matrix,
@@ -76,6 +78,11 @@ type Entry struct {
 	Services string `yaml:"services"`
 	// ComposeFile is the compose file in the repository, required when Services is compose.
 	ComposeFile string `yaml:"compose_file,omitempty"`
+	// ComposeServices limits `docker compose up` to the named services, as the
+	// connector's own Makefile does when its compose file holds services that
+	// cannot run together (for example two that bind the same host port). Empty
+	// means every service. Only valid with services: compose.
+	ComposeServices []string `yaml:"compose_services,omitempty"`
 	// Package is the Go package directory holding the acceptance test. Default ".".
 	Package string `yaml:"package,omitempty"`
 	// Run is a regexp over top-level test names selecting the acceptance tests. Default "^TestAcceptance".
@@ -192,6 +199,17 @@ func (e Entry) Lint() []string {
 		}
 	default:
 		p = append(p, fmt.Sprintf("services %q must be compose, service-container, none or secrets", e.Services))
+	}
+	if len(e.ComposeServices) > 0 && e.Services != ServicesCompose {
+		p = append(p, "compose_services is only valid with services: compose")
+	}
+	if len(e.ComposeServices) > MaxEnvVars {
+		p = append(p, fmt.Sprintf("compose_services has %d names, at most %d", len(e.ComposeServices), MaxEnvVars))
+	}
+	for _, sv := range e.ComposeServices {
+		if !composeServiceRe.MatchString(sv) {
+			p = append(p, fmt.Sprintf("compose_services name %q must match %s", sv, composeServiceRe))
+		}
 	}
 	if e.Package != "" && !safeRelPath(e.Package) {
 		p = append(p, fmt.Sprintf("package %q must be a relative path inside the repository", e.Package))
